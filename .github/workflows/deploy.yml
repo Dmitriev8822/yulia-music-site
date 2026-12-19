@@ -57,3 +57,18 @@ jobs:
           SSH_PORT: ${{ secrets.SSH_PORT }}
           SSH_USER: ${{ secrets.SSH_USER }}
         run: bash .github/scripts/deploy-school.sh
+
+      - name: Verify deployed school API
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5 6; do
+            status="$(curl -sS --max-time 20 -o /tmp/school-health.json -w '%{http_code}' "https://school.yulia-dmitrieva.ru/api/health" || true)"
+            if [[ "$status" == "200" ]] && grep -Fq '"storage":"sqlite"' /tmp/school-health.json; then
+              echo "School API online, SQLite ready."
+              exit 0
+            fi
+            echo "School API not ready: HTTP ${status:-connection-error}, attempt $attempt"
+            sleep 4
+          done
+          echo "Deployment files were uploaded, but the school API is unavailable." >&2
+          exit 1

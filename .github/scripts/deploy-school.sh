@@ -74,10 +74,10 @@ rsync -avz -e "$rsync_ssh" \
 set -euo pipefail
 docroot="$1"
 app="$2"
-test -f "$app/src/server.js"
+test -f "$app/passenger.cjs"
 cat > "$docroot/.htaccess" <<CONF
 SetEnv GHOST_NODE_VERSION_CHECK false
-PassengerStartupFile src/server.js
+PassengerStartupFile passenger.cjs
 PassengerResolveSymlinksInDocumentRoot on
 Require all granted
 PassengerAppType node
@@ -89,6 +89,15 @@ mkdir -p "$app/tmp"
 touch "$app/tmp/restart.txt"
 echo "Passenger configured: app root $app"
 if [ ! -f "$app/.env" ]; then
-  echo "INITIAL SETUP REQUIRED: cd $app && npm22 run setup"
+  # Never print initial credentials in public CI logs.
+  (cd "$app" && umask 077 && npm22 run setup > .initial-admin-credentials.txt)
+  chmod 600 "$app/.initial-admin-credentials.txt" "$app/.env"
+  echo "Initial credentials saved securely: $app/.initial-admin-credentials.txt"
+else
+  echo "Existing .env preserved; no password reset"
 fi
+node22 --check "$app/passenger.cjs"
+node22 --check "$app/src/server.js"
+touch "$app/tmp/restart.txt"
+
 REMOTE
