@@ -10,8 +10,9 @@ const labelKind=k=>k==='missed'?'Пропущенные':'Дополнитель
 function toast(message,error=false){const el=$('#toast');el.textContent=message;el.classList.toggle('error',error);el.hidden=false;clearTimeout(timer);timer=setTimeout(()=>el.hidden=true,5000);}
 async function api(path,{method='GET',body}={}){
  const headers={};if(body!==undefined)headers['Content-Type']='application/json';if(method!=='GET')headers['X-CSRF-Token']=state.csrf||'';
- const r=await fetch(path,{method,headers,credentials:'same-origin',body:body===undefined?undefined:JSON.stringify(body)});
- if(!r.ok){let msg='Ошибка '+r.status;try{msg=(await r.json()).error||msg;}catch{}if(r.status===401){state.csrf=null;$('#login').hidden=false;$('#workspace').hidden=true;}throw Error(msg);}
+ let r;
+ try{r=await fetch(path,{method,headers,credentials:'same-origin',body:body===undefined?undefined:JSON.stringify(body)});}catch{throw Error('Не удалось связаться с сервером. Проверьте соединение и настройки Node.js на хостинге.');}
+ if(!r.ok){let msg='Ошибка '+r.status;try{msg=(await r.json()).error||msg;}catch{}if(r.status===404&&path.startsWith('/api/'))msg='API не найдено (404). Страница загружена, но Node.js через Passenger не подключён к поддомену.';if(r.status===401){state.csrf=null;$('#login').hidden=false;$('#workspace').hidden=true;}throw Error(msg);}
  return r.headers.get('content-type')?.includes('json')?r.json():r.blob();
 }
 const opts=(records,selected,emptyLabel='— выбрать —')=>`<option value="">${esc(emptyLabel)}</option>${records.map(x=>`<option value="${x.id}" ${String(x.id)===String(selected)?'selected':''}>${esc(x.name)}${x.department?' · '+esc(x.department):''}</option>`).join('')}`;
@@ -144,4 +145,9 @@ $('#content').addEventListener('click',actions);
 $('#content').addEventListener('submit',e=>{if(e.target.id==='importForm')upload(e);});
 $('#content').addEventListener('input',e=>{if(e.target.id!=='filter')return;const q=e.target.value.toLocaleLowerCase('ru').trim();document.querySelectorAll('tr[data-search]').forEach(x=>x.hidden=!x.dataset.search.toLocaleLowerCase('ru').includes(q));});
 $('#periodMonth').value=state.month;
-enter().catch(()=>{$('#login').hidden=false;$('#workspace').hidden=true;});
+enter().catch(async(err)=>{
+ $('#login').hidden=false;$('#workspace').hidden=true;
+ if(err.message.includes('API не найдено')||err.message.includes('Не удалось связаться')){
+  $('#loginError').textContent=err.message;$('#loginError').hidden=false;
+ }
+});

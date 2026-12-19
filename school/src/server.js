@@ -8,6 +8,8 @@ import {previewImport,commitImport} from './importer.js';
 import {writeXlsx} from './xlsx.js';
 
 const here=dirname(fileURLToPath(import.meta.url));
+// Passenger may start the process from the public document root. Resolve SQLite and other relative paths against the private app root.
+if(process.cwd()!==resolve(here,'..'))process.chdir(resolve(here,'..'));
 if(existsSync(resolve(here,'../.env')))process.loadEnvFile(resolve(here,'../.env'));
 const toDay=()=>new Date().toISOString().slice(0,10);
 const monthNow=()=>toDay().slice(0,7);
@@ -62,6 +64,7 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
    const secure=req.socket.encrypted||process.env.TRUST_PROXY==='1'&&req.headers['x-forwarded-proto']==='https';
    send(res,200,{user:adminUsername,csrf},{'Set-Cookie':`sid=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200${secure?'; Secure':''}`});return;
   }
+  if(path==='/api/health'&&method==='GET'){send(res,200,{ok:true,storage:'sqlite'});return;}
   if(!session){send(res,401,{error:'Требуется вход'});return;}
   if(path==='/api/me'&&method==='GET'){send(res,200,{user:session.username,csrf:session.csrf});return;}
   if(method!=='GET'&&(req.headers['x-csrf-token']!==session.csrf)){send(res,403,{error:'Неверный CSRF-токен'});return;}
