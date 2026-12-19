@@ -33,7 +33,7 @@ jobs:
           chmod 600 ~/.ssh/id_ed25519
           chmod 644 ~/.ssh/known_hosts
 
-      - name: Deploy website
+      - name: Deploy public website
         env:
           SSH_HOST: ${{ secrets.SSH_HOST }}
           SSH_PORT: ${{ secrets.SSH_PORT }}
@@ -47,4 +47,13 @@ jobs:
             --exclude='.gitignore' \
             --exclude='README.md' \
             --exclude='.env*' \
+            --exclude='school/' \
+            --exclude='school-admin/' \
             ./ "$SSH_USER@$SSH_HOST:$DEPLOY_PATH/"
+
+      - name: Deploy school application and Passenger configuration
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: bash .github/scripts/deploy-school.sh
