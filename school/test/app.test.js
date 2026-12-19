@@ -29,15 +29,21 @@ test('HTTP auth, rules -> student hours -> adjustment -> snapshot -> XLSX',async
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
  const url='http://127.0.0.1:'+server.address().port;
  let cookie='',csrf='';
- async function request(path,method='GET',body){const headers={};if(body!==undefined)headers['content-type']='application/json';if(csrf&&method!=='GET')headers['x-csrf-token']=csrf;if(cookie)headers.cookie=cookie;const r=await fetch(url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return r;}
+ async function request(path,method='GET',body){const headers={};if(body!==undefined)headers['content-type']='application/json';if(method!=='GET')headers.origin=url;if(csrf&&method!=='GET')headers['x-csrf-token']=csrf;if(cookie)headers.cookie=cookie;const r=await fetch(url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return r;}
  try{
   assert.equal((await request('/')).status,200);
   assert.equal((await request('/app.js')).status,200);
   assert.equal((await request('/style.css')).status,200);
   assert.equal((await request('/src/server.js')).status,404);
+  const health=await request('/api/health');assert.equal(health.status,200);assert.deepEqual(await health.json(),{ok:true,storage:'sqlite'});
   assert.equal((await request('/api/me')).status,401);
+  const siteRoot=await request('/');assert.equal(siteRoot.status,200);assert.match(await siteRoot.text(),/id="loginForm"/);
+  assert.equal((await request('/app.js')).status,200);
+  assert.equal((await request('/style.css')).status,200);
+  assert.equal((await request('/src/server.js')).status,404);
+  const evil=await fetch(url+'/api/login',{method:'POST',headers:{'content-type':'application/json',origin:'https://outside.example'},body:JSON.stringify({username:'admin',password:'strong-test-password'})});assert.equal(evil.status,403);
   let r=await request('/api/login','POST',{username:'admin',password:'wrong'});assert.equal(r.status,401);
-  r=await request('/api/login','POST',{username:'admin',password:'strong-test-password'});assert.equal(r.status,200);cookie=r.headers.get('set-cookie').split(';')[0];csrf=(await r.json()).csrf;assert.ok(csrf);
+  r=await request('/api/login','POST',{username:'admin',password:'strong-test-password'});assert.equal(r.status,200);cookie=r.headers.get('set-cookie').split(';')[0];csrf=(await r.json()).csrf;assert.ok(csrf);const authenticated=await request('/api/me');assert.equal(authenticated.status,200);assert.equal((await authenticated.json()).user,'admin');
   r=await request('/api/teachers','POST',{name:'Иванова А.А.',department:'Фортепианное',role:'Преподаватель'});const teacher=(await r.json()).id;assert.equal(r.status,201);
   r=await request('/api/programs','POST',{name:'Фортепиано ДПП',department:'Фортепианное',kind:'ДПП',duration:8});const program=(await r.json()).id;
   r=await request('/api/rules','POST',{program_id:program,grade:4,subject:'Специальность',category:'ped',hours:2.5});assert.equal(r.status,200);

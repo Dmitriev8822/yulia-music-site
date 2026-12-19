@@ -135,8 +135,8 @@ async function actions(e){
  }catch(err){toast(err.message,true);}finally{btn.disabled=false;}
 }
 async function enter(){const me=await api('/api/me');state.csrf=me.csrf;state.user=me.user;$('#login').hidden=true;$('#workspace').hidden=false;$('#currentUser').textContent=me.user;await refresh();}
-$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;$('#loginError').hidden=true;
- try{const b=Object.fromEntries(new FormData(form));const r=await api('/api/login',{method:'POST',body:b});state.csrf=r.csrf;await enter();}catch(err){$('#loginError').textContent=err.message;$('#loginError').hidden=false;}finally{button.disabled=false;}
+$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;const originalLabel=button.textContent;button.textContent='Проверка входа…';$('#loginError').hidden=true;
+ try{const b=Object.fromEntries(new FormData(form));const r=await api('/api/login',{method:'POST',body:b});state.csrf=r.csrf;await enter();}catch(err){$('#loginError').textContent=err.message;$('#loginError').hidden=false;}finally{button.disabled=false;button.textContent=originalLabel;}
 });
 $('#navigation').addEventListener('click',async e=>{const b=e.target.closest('[data-view]');if(!b)return;state.view=b.dataset.view;state.importToken=null;try{await refresh();}catch(err){toast(err.message,true);}});
 $('#periodMonth').addEventListener('change',async e=>{state.month=e.target.value;try{await refresh();}catch(err){toast(err.message,true);}});
@@ -145,6 +145,7 @@ $('#content').addEventListener('click',actions);
 $('#content').addEventListener('submit',e=>{if(e.target.id==='importForm')upload(e);});
 $('#content').addEventListener('input',e=>{if(e.target.id!=='filter')return;const q=e.target.value.toLocaleLowerCase('ru').trim();document.querySelectorAll('tr[data-search]').forEach(x=>x.hidden=!x.dataset.search.toLocaleLowerCase('ru').includes(q));});
 $('#periodMonth').value=state.month;
+$('#jsStatus').hidden=true;
 enter().catch(async(err)=>{
  $('#login').hidden=false;$('#workspace').hidden=true;
  if(err.message.includes('API не найдено')||err.message.includes('Не удалось связаться')){

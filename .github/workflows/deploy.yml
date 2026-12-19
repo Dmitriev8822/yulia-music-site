@@ -72,3 +72,12 @@ jobs:
           done
           echo "Deployment files were uploaded, but the school API is unavailable." >&2
           exit 1
+
+      - name: Verify real school login and SQLite session
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+        run: |
+          ssh -p "$SSH_PORT" -o StrictHostKeyChecking=yes -o BatchMode=yes \
+            "$SSH_USER@$SSH_HOST" 'cd "$HOME/school-dshi-app" && node22 scripts/verify-deployed-auth.mjs'
