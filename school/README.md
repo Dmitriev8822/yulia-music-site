@@ -9,7 +9,7 @@
 Нужен **Node.js 22.13+** (используется встроенный `node:sqlite`). Внешних npm-зависимостей нет.
 
 ```bash
-cd school-admin
+cd school
 npm run setup      # создаёт .env и выводит уникальный пароль администратора
 npm start
 ```
