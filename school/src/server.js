@@ -224,7 +224,7 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
    if(req.method!=='GET'&&req.method!=='HEAD'){send(res,405,{error:'Метод не поддерживается'});return;}
    const paths={'/':'index.html','/index.html':'index.html','/app.js':'app.js','/style.css':'style.css'};
    const filename=paths[url.pathname];if(!filename){res.writeHead(404);res.end('Not found');return;}
-   const file=readFileSync(resolve(here,'../public',filename));res.writeHead(200,{'Content-Type':filename.endsWith('.html')?'text/html; charset=utf-8':filename.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8','Cache-Control':filename==='index.html'?'no-cache':'private, max-age=120'});if(req.method==='HEAD')res.end();else res.end(file);
+   const file=readFileSync(resolve(here,'..',filename));res.writeHead(200,{'Content-Type':filename.endsWith('.html')?'text/html; charset=utf-8':filename.endsWith('.js')?'text/javascript; charset=utf-8':'text/css; charset=utf-8','Cache-Control':filename==='index.html'?'no-cache':'private, max-age=120'});if(req.method==='HEAD')res.end();else res.end(file);
   }catch(e){if(!res.headersSent)send(res,e.message?.includes('UNIQUE constraint')?409:400,{error:e.message||'Ошибка сервера'});else res.end();}
  });
 }

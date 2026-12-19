@@ -25,7 +25,7 @@ npm test
 npm run dev
 ```
 
-В `src/db.js` находится схема SQLite, `src/server.js` — API и авторизация, `src/importer.js` — импорт, `src/xlsx.js` — локальный код чтения/записи XLSX, `public/` — интерфейс.
+В `src/db.js` находится схема SQLite, `src/server.js` — API и авторизация, `src/importer.js` — импорт, `src/xlsx.js` — локальный код чтения/записи XLSX, `index.html`, `app.js`, `style.css` в корне `school/` — интерфейс.
 
 ## Что реализовано
 

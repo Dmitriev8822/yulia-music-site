@@ -31,6 +31,10 @@ test('HTTP auth, rules -> student hours -> adjustment -> snapshot -> XLSX',async
  let cookie='',csrf='';
  async function request(path,method='GET',body){const headers={};if(body!==undefined)headers['content-type']='application/json';if(csrf&&method!=='GET')headers['x-csrf-token']=csrf;if(cookie)headers.cookie=cookie;const r=await fetch(url+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body)});return r;}
  try{
+  assert.equal((await request('/')).status,200);
+  assert.equal((await request('/app.js')).status,200);
+  assert.equal((await request('/style.css')).status,200);
+  assert.equal((await request('/src/server.js')).status,404);
   assert.equal((await request('/api/me')).status,401);
   let r=await request('/api/login','POST',{username:'admin',password:'wrong'});assert.equal(r.status,401);
   r=await request('/api/login','POST',{username:'admin',password:'strong-test-password'});assert.equal(r.status,200);cookie=r.headers.get('set-cookie').split(';')[0];csrf=(await r.json()).csrf;assert.ok(csrf);
