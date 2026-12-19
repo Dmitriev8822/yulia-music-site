@@ -1,0 +1,147 @@
+const $=s=>document.querySelector(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(v||0));
+const today=()=>new Date().toLocaleDateString('sv-SE');
+const state={csrf:null,user:'',view:'dashboard',month:today().slice(0,7),data:{},importToken:null};
+const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Назначения часов',programs:'Программы и нормы',adjustments:'Корректировки',import:'Импорт Excel',history:'История изменений'};
+let modal=null,timer=null;
+const labelCat=c=>c==='acc'?'Концертмейстерские':'Педагогические';
+const labelKind=k=>k==='missed'?'Пропущенные':'Дополнительные';
+function toast(message,error=false){const el=$('#toast');el.textContent=message;el.classList.toggle('error',error);el.hidden=false;clearTimeout(timer);timer=setTimeout(()=>el.hidden=true,5000);}
+async function api(path,{method='GET',body}={}){
+ const headers={};if(body!==undefined)headers['Content-Type']='application/json';if(method!=='GET')headers['X-CSRF-Token']=state.csrf||'';
+ const r=await fetch(path,{method,headers,credentials:'same-origin',body:body===undefined?undefined:JSON.stringify(body)});
+ if(!r.ok){let msg='Ошибка '+r.status;try{msg=(await r.json()).error||msg;}catch{}if(r.status===401){state.csrf=null;$('#login').hidden=false;$('#workspace').hidden=true;}throw Error(msg);}
+ return r.headers.get('content-type')?.includes('json')?r.json():r.blob();
+}
+const opts=(records,selected,emptyLabel='— выбрать —')=>`<option value="">${esc(emptyLabel)}</option>${records.map(x=>`<option value="${x.id}" ${String(x.id)===String(selected)?'selected':''}>${esc(x.name)}${x.department?' · '+esc(x.department):''}</option>`).join('')}`;
+const field=(label,content)=>`<label>${label}${content}</label>`;
+const input=(key,val='',type='text',attrs='')=>`<input name="${key}" type="${type}" value="${esc(val)}" ${attrs}>`;
+const selector=(key,values,val,empty)=>`<select name="${key}">${opts(values,val,empty)}</select>`;
+const choose=(key,entries,val)=>`<select name="${key}">${entries.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
+const monthURL=()=>`?month=${encodeURIComponent(state.month)}`;
+function content(html){$('#content').innerHTML=html;}
+function modalForm(title,html,onsubmit,submitText='Сохранить'){
+ if(modal)modal.remove();modal=document.createElement('dialog');
+ modal.innerHTML=`<div class="modal-inner"><div class="modal-top"><h2>${esc(title)}</h2><button class="secondary mini" type="button" data-dismiss>Закрыть</button></div><form class="form" id="modalForm">${html}<div class="form-footer"><button type="button" class="secondary" data-dismiss>Отмена</button><button type="submit" class="primary">${esc(submitText)}</button></div></form></div>`;
+ document.body.append(modal);modal.querySelectorAll('[data-dismiss]').forEach(x=>x.onclick=()=>modal.close());
+ modal.addEventListener('close',()=>{modal.remove();modal=null;});
+ modal.querySelector('form').addEventListener('submit',async e=>{e.preventDefault();const btn=modal.querySelector('[type=submit]');btn.disabled=true;const values=Object.fromEntries(new FormData(e.currentTarget));try{await onsubmit(values);modal.close();await refresh();toast('Изменения сохранены');}catch(err){toast(err.message,true);btn.disabled=false;}});
+ modal.showModal();
+}
+async function load(view){
+ if(view==='dashboard')return Promise.all([api('/api/overview'+monthURL()),api('/api/adjustments'+monthURL())]);
+ if(view==='teachers')return Promise.all([api('/api/teachers')]);
+ if(view==='students')return Promise.all([api('/api/students'),api('/api/programs'),api('/api/teachers')]);
+ if(view==='assignments')return Promise.all([api('/api/assignments'),api('/api/teachers'),api('/api/students')]);
+ if(view==='programs')return Promise.all([api('/api/programs'),api('/api/rules')]);
+ if(view==='adjustments')return Promise.all([api('/api/adjustments'+monthURL()),api('/api/teachers'),api('/api/overview'+monthURL())]);
+ if(view==='history')return Promise.all([api('/api/changes')]);
+ return [];
+}
+async function refresh(){
+ const view=state.view;
+ $('#pageTitle').textContent=titles[view];$('#periodMonth').value=state.month;
+ document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
+ const data=await load(view);if(view!==state.view)return;state.data[view]=data;
+ ({dashboard,teachers,students,assignments,programs,adjustments,importView,history})[view==='import'?'importView':view]();
+}
+function table(headers,rows,empty='Записей пока нет'){
+ if(!rows.length)return `<div class="empty">${esc(empty)}</div>`;
+ return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+}
+function dashboard(){
+ const [o,adjustments]=state.data.dashboard,period=o.period,rows=o.rows,tot=rows.reduce((a,r)=>({ped:a.ped+r.ped,acc:a.acc+r.acc}),{ped:0,acc:0}),closed=period.status==='closed';
+ const trs=rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.department)}</td><td class="number">${fmt(r.ped)}</td><td class="number">${fmt(r.acc)}</td><td class="number">${fmt(r.missed_ped)}</td><td class="number">${fmt(r.missed_acc)}</td><td class="number">${fmt(r.extra_ped)}</td><td class="number">${fmt(r.extra_acc)}</td></tr>`);
+ trs.push(`<tr class="total-row"><td></td><td>ИТОГО</td><td></td><td class="number">${fmt(tot.ped)}</td><td class="number">${fmt(tot.acc)}</td><td colspan="4"></td></tr>`);
+ content(`<div class="content-header"><div><h2>Нагрузка за ${esc(o.month)}</h2><p class="muted">Недельные часы на конец месяца; пропуски и дополнения — отдельно за месяц.</p></div><div class="actions"><span class="chip ${closed?'green':'amber'}">${closed?'Период закрыт':'Черновик'}</span><button class="secondary" data-action="export">Скачать XLSX</button>${closed?'':`<button class="primary" data-action="close-period">Закрыть месяц</button>`}</div></div><div class="kpi-grid"><div class="kpi"><label>Преподавателей</label><strong>${o.teachers}</strong><span>В справочнике</span></div><div class="kpi"><label>Учеников</label><strong>${o.students}</strong><span>Не завершили обучение</span></div><div class="kpi"><label>Педагогических часов</label><strong>${fmt(tot.ped)}</strong><span>В неделю</span></div><div class="kpi"><label>Концертмейстерских часов</label><strong>${fmt(tot.acc)}</strong><span>В неделю</span></div></div><section class="panel"><div class="panel-header"><h2>Ежемесячный табель</h2><span class="hint">${rows.length} сотрудников</span></div>${table(['№','Преподаватель','Отделение','Пед., нед.','Конц., нед.','Проп. пед., мес.','Проп. конц., мес.','Доп. пед., мес.','Доп. конц., мес.'],trs)}</section><p class="note">Форма Excel пока предварительная: исходный официальный табель ещё не предоставлен. Недельные часы нельзя складывать с месячными корректировками без утверждённой методики расчёта.</p>`);
+}
+function teachers(){
+ const [arr]=state.data.teachers;
+ content(`<div class="content-header"><p class="muted">Сотрудник может иметь педагогические и концертмейстерские часы одновременно.</p><button class="primary" data-action="add-teacher">+ Преподаватель</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по ФИО или отделению"></div><div id="searchable">${table(['ФИО','Отделение','Должность','Статус',''],arr.map(x=>`<tr data-search="${esc((x.name+' '+x.department).toLowerCase())}"><td><strong>${esc(x.name)}</strong></td><td>${esc(x.department)}</td><td>${esc(x.role)}</td><td><span class="chip ${x.active?'green':'gray'}">${x.active?'Работает':'Неактивен'}</span></td><td><button class="secondary mini" data-action="edit-teacher" data-id="${x.id}">Изменить</button></td></tr>`))}</div></section>`);
+}
+function students(){
+ const [arr]=state.data.students;
+ content(`<div class="content-header"><p class="muted">У каждого ученика могут быть несколько преподавателей и предметов.</p><button class="primary" data-action="add-student">+ Ученик</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по ученику, программе или отделению"></div>${table(['Ученик','Отделение','Программа','Класс','Обучение','Действия'],arr.map(s=>`<tr data-search="${esc((s.name+' '+s.department+' '+s.program_name).toLowerCase())}"><td><strong>${esc(s.name)}</strong></td><td>${esc(s.department)}</td><td>${esc(s.program_name||'Не указана')}</td><td>${esc(s.grade)}</td><td class="nowrap">${esc(s.started_on)} ${s.ended_on?`— ${esc(s.ended_on)}`:'· <span class="chip green">обучается</span>'}</td><td><div class="actions"><button class="secondary mini" data-action="edit-student" data-id="${s.id}">Изменить</button>${!s.ended_on?`<button class="secondary mini" data-action="transition" data-id="${s.id}">Перевести</button>`:''}</div></td></tr>`))}</section>`);
+}
+function assignments(){
+ const [arr]=state.data.assignments;
+ const rows=arr.map(a=>`<tr data-search="${esc((a.teacher_name+' '+a.student_name+' '+a.subject).toLowerCase())}"><td><strong>${esc(a.teacher_name)}</strong></td><td>${esc(a.student_name||'Группа / другая работа')}</td><td>${esc(a.subject)}</td><td>${esc(labelCat(a.category))}</td><td class="number">${fmt(a.hours)}</td><td>${esc(a.starts_on)}${a.ends_on?' — '+esc(a.ends_on):''}</td><td><span class="chip ${a.ends_on&&a.ends_on<today()?'gray':'green'}">${a.ends_on&&a.ends_on<today()?'Завершено':'Действует'}</span></td><td><button class="secondary mini" data-action="end-assignment" data-id="${a.id}">Изменить срок</button></td></tr>`);
+ content(`<div class="content-header"><p class="muted">Недельные часы назначаются преподавателю по предмету, ученику или группе.</p><button class="primary" data-action="add-assignment">+ Назначить часы</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по преподавателю, ученику, предмету"></div>${table(['Преподаватель','Ученик','Предмет','Категория','Ч/нед','Период','Статус',''],rows)}</section>`);
+}
+function programs(){
+ const [progs,rules]=state.data.programs;
+ content(`<div class="content-header"><p class="muted">Правила задают недельные часы по программе, предмету и классу.</p><div class="actions"><button class="secondary" data-action="add-program">+ Программа</button><button class="primary" data-action="add-rule">+ Норма часов</button></div></div><div class="grid-2"><section class="panel"><div class="panel-header"><h2>Учебные программы</h2><span class="hint">${progs.length}</span></div>${table(['Название','Отделение','Тип','Лет'],progs.map(p=>`<tr><td>${esc(p.name)}</td><td>${esc(p.department)}</td><td>${esc(p.kind)}</td><td>${p.duration??'Не указан'}</td></tr>`))}</section><section class="panel"><div class="panel-header"><h2>Нормативы часов</h2><span class="hint">${rules.length}</span></div>${table(['Программа','Класс','Предмет','Роль','Ч/нед'],rules.map(r=>`<tr><td>${esc(r.program_name)}</td><td>${r.grade}</td><td>${esc(r.subject)}</td><td>${esc(labelCat(r.category))}</td><td class="number">${fmt(r.hours)}</td></tr>`))}</section></div><p class="note">Нормы из учебных планов нельзя считать подтверждёнными без проверки конкретной редакции программы. Внесите их в справочник, затем новые ученики будут получать часы автоматически при выборе преподавателя.</p>`);
+}
+function adjustments(){
+ const [arr,teachers,overview]=state.data.adjustments,closed=overview.period.status==='closed';
+ content(`<div class="content-header"><p class="muted">Больничные, командировки, замещения и дополнительные часы за выбранный месяц.</p>${closed?`<span class="chip green">Месяц закрыт</span>`:`<button class="primary" data-action="add-adjustment">+ Корректировка</button>`}</div><section class="panel">${table(['Преподаватель','Категория','Вид','Часы / месяц','Причина',''],arr.map(a=>`<tr><td>${esc(a.teacher_name)}</td><td>${esc(labelCat(a.category))}</td><td><span class="chip ${a.kind==='missed'?'amber':'green'}">${esc(labelKind(a.kind))}</span></td><td class="number">${fmt(a.hours)}</td><td>${esc(a.reason)}</td><td>${closed?'':`<button class="danger mini" data-action="del-adjustment" data-id="${a.id}">Удалить</button>`}</td></tr>`),'Корректировок нет')}</section><p class="note">Корректировки не пересчитывают недельную нагрузку. Формула пересчёта недельных часов в месячную оплату уточняется по официальному табелю.</p>`);
+}
+function importView(){
+ content(`<div class="content-header"><p class="muted">Первичный перенос существующей нагрузки из Excel в базу.</p></div><section class="panel"><div class="panel-header"><h2>Импорт книг нагрузки</h2></div><div class="grid-2"><form class="form" id="importForm"><div class="upload"><strong>Выберите Excel-файл .xlsx</strong><p class="hint">Например, «Нагрузка струнное отделение.xlsx». Файл не публикуется.</p><input type="file" name="file" accept=".xlsx" required></div>${field('С какого дня действует указанная нагрузка',input('asOf',today(),'date','required'))}<button class="primary" type="submit">Проверить содержимое</button></form><div><h3>Как работает импорт</h3><ol class="list"><li>Распознаём листы с преподавателями и строками учеников.</li><li>Показываем, сколько будет создано записей и что требует проверки.</li><li>После подтверждения загружаем данные в базу. Повтор того же файла блокируется.</li><li>Неоднозначные текстовые упоминания концертмейстеров остаются в списке замечаний — их нужно внести вручную.</li></ol></div></div><div id="importResult"></div></section>`);
+}
+function history(){
+ const [arr]=state.data.history;
+ content(`<section class="panel"><div class="panel-header"><h2>Журнал действий</h2><span class="hint">Последние ${arr.length} событий</span></div>${table(['Когда','Кто','Объект','Операция','Подробности'],arr.map(x=>`<tr><td class="nowrap">${esc(x.at)}</td><td>${esc(x.actor)}</td><td>${esc(x.entity)} #${esc(x.entity_id||'')}</td><td>${esc(x.action)}</td><td class="long">${esc(x.details)}</td></tr>`))}</section>`);
+}
+function teacherDialog(t){modalForm(t?'Изменить преподавателя':'Новый преподаватель',`${field('ФИО',input('name',t?.name,'text','required'))}${field('Отделение',input('department',t?.department,'text','required'))}${field('Должность',input('role',t?.role||'Преподаватель'))}${t?field('Статус',choose('active',[['true','Работает'],['false','Неактивен']],String(!!t.active))):''}`,v=>api(t?'/api/teachers/'+t.id:'/api/teachers',{method:t?'PUT':'POST',body:{...v,active:v.active!=='false'}}));}
+function studentDialog(s){
+ const [,,teachers]=state.data.students,programs=state.data.students[1];
+ const html=`${field('ФИО ученика',input('name',s?.name,'text','required'))}<div class="field-row">${field('Отделение',input('department',s?.department||'','text','required'))}${field('Класс',input('grade',s?.grade||1,'number','min="1" max="12" required '+(s?'readonly':'')))}</div>${field('Программа',selector('program_id',programs,s?.program_id,'Без программы'))}${s?'':field('Преподаватель (для назначения часов по нормам)',selector('teacher_id',teachers,null,'Указать позже'))}<div class="field-row">${field('Дата зачисления',input('started_on',s?.started_on||today(),'date','required '+(s?'readonly':'')))}${s?field('Последний день обучения (необязательно)',input('ended_on',s.ended_on||'','date')):''}</div>${field('Заметка',`<textarea name="notes" maxlength="500">${esc(s?.notes||'')}</textarea>`)}`;
+ modalForm(s?'Изменить ученика':'Новый ученик',html,v=>api(s?'/api/students/'+s.id:'/api/students',{method:s?'PUT':'POST',body:v}));
+}
+function transitionDialog(s){
+ const programs=state.data.students[1];
+ modalForm('Перевести ученика: '+s.name,`<p class="hint">С указанной даты действующие назначения переносятся на новый класс. Если норма найдена, часы пересчитываются; иначе часы сохраняются с пометкой для проверки.</p>${field('Новый класс',input('grade',s.grade+1,'number','required min="1" max="12"'))}${field('Программа',selector('program_id',programs,s.program_id))}${field('Дата начала нового класса',input('effective_on',today(),'date','required'))}`,async v=>{const r=await api('/api/students/'+s.id+'/transition',{method:'POST',body:v});if(r.requiresReview)toast(`Требуют проверки: ${r.requiresReview} назначений`);},'Перевести');
+}
+function assignmentDialog(a){const [,teachers,students]=state.data.assignments;
+ if(a){modalForm('Изменить срок назначения',`${field('Окончание (последний день начисления)',input('ends_on',a.ends_on||today(),'date','required'))}${field('Причина',input('reason','','text','required'))}${field('Комментарий',`<textarea name="notes">${esc(a.notes)}</textarea>`)}`,v=>api('/api/assignments/'+a.id,{method:'PUT',body:v}));return;}
+ modalForm('Назначить недельные часы',`${field('Преподаватель',selector('teacher_id',teachers,null))}${field('Ученик (необязательно)',selector('student_id',students,null,'Групповая или иная нагрузка'))}<div class="field-row">${field('Предмет',input('subject','Специальность','text','required'))}${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}</div><div class="field-row three">${field('Часов в неделю',input('hours',1,'number','step="0.01" min="0" max="1000" required'))}${field('С',input('starts_on',today(),'date','required'))}${field('По (необязательно)',input('ends_on','','date'))}</div>${field('Причина / пояснение',`<textarea name="notes"></textarea>`)}`,v=>api('/api/assignments',{method:'POST',body:v}));}
+function programDialog(){modalForm('Новая учебная программа',`${field('Название',input('name','','text','required'))}${field('Отделение',input('department','','text','required'))}<div class="field-row">${field('Тип',choose('kind',[['ДПП','ДПП'],['ДОП','ДОП']],'ДПП'))}${field('Срок обучения (лет)',input('duration',8,'number','min="1" max="12" required'))}</div>`,v=>api('/api/programs',{method:'POST',body:v}));}
+function ruleDialog(){const [progs]=state.data.programs;modalForm('Норма недельных часов',`${field('Программа',selector('program_id',progs,null))}<div class="field-row">${field('Класс',input('grade',1,'number','min="1" max="12" required'))}${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}</div>${field('Предмет',input('subject','Специальность','text','required'))}${field('Часов в неделю',input('hours',2,'number','step="0.01" min="0" required'))}`,v=>api('/api/rules',{method:'POST',body:v}),'Записать норму');}
+function adjustmentDialog(){const [,teachers]=state.data.adjustments;modalForm('Корректировка за '+state.month,`${field('Преподаватель',selector('teacher_id',teachers,null))}<div class="field-row">${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}${field('Вид',choose('kind',[['extra','Дополнительные часы'],['missed','Пропущенные часы']],'extra'))}</div>${field('Количество часов за месяц',input('hours',1,'number','step="0.01" min="0.01" required'))}${field('Причина',input('reason','','text','required'))}`,v=>api('/api/adjustments',{method:'POST',body:{...v,month:state.month}}));}
+async function fileBase64(file){const bytes=new Uint8Array(await file.arrayBuffer());let result='';for(let i=0;i<bytes.length;i+=8192)result+=String.fromCharCode(...bytes.slice(i,i+8192));return btoa(result);}
+async function upload(e){e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');const file=form.elements.namedItem('file').files[0];if(!file)return;
+ button.disabled=true;try{
+  const p=await api('/api/import/preview',{method:'POST',body:{filename:file.name,asOf:form.elements.namedItem('asOf').value,base64:await fileBase64(file)}});
+  state.importToken=p.token;
+  $('#importResult').innerHTML=`<div class="progress"><h3>Предпросмотр импорта</h3><p>${p.students} строк учащихся, ${p.assignments} назначений часов</p><p class="hint">${esc(p.asOf)} · ${p.summary.length} листов</p>${table(['Лист','Преподаватель','Строк'],p.summary.map(s=>`<tr><td>${esc(s.sheet)}</td><td>${esc(s.teacher)}</td><td>${s.students}</td></tr>`))}${p.noticesTotal?`<p class="warning"><strong>${p.noticesTotal} замечаний</strong> (показаны первые ${p.notices.length})</p><details><summary>Посмотреть замечания</summary><ul class="list">${p.notices.map(n=>`<li>${esc(n)}</li>`).join('')}</ul></details>`:'<p>Замечаний нет</p>'}<p class="space-top"><button class="primary" data-action="commit-import">Подтвердить импорт</button></p></div>`;
+ }catch(err){toast(err.message,true);}finally{button.disabled=false;}
+}
+async function actions(e){
+ const btn=e.target.closest('[data-action]');if(!btn)return;
+ const action=btn.dataset.action,record=Number(btn.dataset.id);btn.disabled=true;
+ try{
+  const d=state.data[state.view];
+  if(action==='add-teacher')teacherDialog();
+  else if(action==='edit-teacher')teacherDialog(d[0].find(x=>x.id===record));
+  else if(action==='add-student')studentDialog();
+  else if(action==='edit-student')studentDialog(d[0].find(x=>x.id===record));
+  else if(action==='transition')transitionDialog(d[0].find(x=>x.id===record));
+  else if(action==='add-assignment')assignmentDialog();
+  else if(action==='end-assignment')assignmentDialog(d[0].find(x=>x.id===record));
+  else if(action==='add-program')programDialog();
+  else if(action==='add-rule')ruleDialog();
+  else if(action==='add-adjustment')adjustmentDialog();
+  else if(action==='del-adjustment'&&confirm('Удалить корректировку? Действие останется в журнале.')){await api('/api/adjustments/'+record,{method:'DELETE'});await refresh();toast('Корректировка удалена');}
+  else if(action==='close-period'&&confirm(`Закрыть ${state.month}? После закрытия корректировки месяца станут недоступны, а табель зафиксируется.`)){await api('/api/periods/close',{method:'POST',body:{month:state.month}});await refresh();toast('Месяц закрыт и зафиксирован');}
+  else if(action==='export'){
+   const blob=await api('/api/export'+monthURL());const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='tabel-'+state.month+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }else if(action==='commit-import'){
+   if(!state.importToken)throw Error('Сначала проверьте файл');if(!confirm('Создать преподавателей, учеников и назначения?'))return;
+   const r=await api('/api/import/commit',{method:'POST',body:{token:state.importToken}});state.importToken=null;toast(`Импорт: ${r.teachers} преподавателей, ${r.students} учеников, ${r.assignments} назначений`);$('#importResult').innerHTML=`<p class="success-note">Импорт выполнен: ${r.teachers} преподавателей, ${r.students} учеников, ${r.assignments} назначений. Проверьте неоднозначные случаи вручную.</p>`;
+  }
+ }catch(err){toast(err.message,true);}finally{btn.disabled=false;}
+}
+async function enter(){const me=await api('/api/me');state.csrf=me.csrf;state.user=me.user;$('#login').hidden=true;$('#workspace').hidden=false;$('#currentUser').textContent=me.user;await refresh();}
+$('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;$('#loginError').hidden=true;
+ try{const b=Object.fromEntries(new FormData(form));const r=await api('/api/login',{method:'POST',body:b});state.csrf=r.csrf;await enter();}catch(err){$('#loginError').textContent=err.message;$('#loginError').hidden=false;}finally{button.disabled=false;}
+});
+$('#navigation').addEventListener('click',async e=>{const b=e.target.closest('[data-view]');if(!b)return;state.view=b.dataset.view;state.importToken=null;try{await refresh();}catch(err){toast(err.message,true);}});
+$('#periodMonth').addEventListener('change',async e=>{state.month=e.target.value;try{await refresh();}catch(err){toast(err.message,true);}});
+$('#logout').addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST'});}finally{state.csrf=null;$('#workspace').hidden=true;$('#login').hidden=false;}});
+$('#content').addEventListener('click',actions);
+$('#content').addEventListener('submit',e=>{if(e.target.id==='importForm')upload(e);});
+$('#content').addEventListener('input',e=>{if(e.target.id!=='filter')return;const q=e.target.value.toLocaleLowerCase('ru').trim();document.querySelectorAll('tr[data-search]').forEach(x=>x.hidden=!x.dataset.search.toLocaleLowerCase('ru').includes(q));});
+$('#periodMonth').value=state.month;
+enter().catch(()=>{$('#login').hidden=false;$('#workspace').hidden=true;});
