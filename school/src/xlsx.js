@@ -27,7 +27,7 @@ export function unzipFiles(input){
    const start=loc+30+buf.readUInt16LE(loc+26)+buf.readUInt16LE(loc+28);
    if(start+size>buf.length||rawSize>30*1024*1024)throw Error('Некорректный размер вложения XLSX');
    let data=buf.subarray(start,start+size);
-   if(method===8)data=inflateRawSync(data);else if(method!==0)throw Error('Неподдерживаемое сжатие XLSX');
+   if(method===8)data=inflateRawSync(data,{maxOutputLength:Math.max(1,rawSize)});else if(method!==0)throw Error('Неподдерживаемое сжатие XLSX');
    if(data.length!==rawSize||crc32(data)!==crc)throw Error('Ошибка контрольной суммы XLSX');
    total+=data.length;if(total>100*1024*1024)throw Error('Слишком большой распакованный XLSX');
    out.set(name,data);
@@ -35,7 +35,7 @@ export function unzipFiles(input){
  }
  return out;
 }
-function readXml(files,path){const d=files.get(path);if(!d)throw Error('В XLSX не найден '+path);return d.toString('utf8');}
+function readXml(files,path){const d=files.get(path);if(!d)throw Error('В XLSX не найден '+path);return d.toString('utf8').replace(/<(\/?)[A-Za-z_][\w.-]*:(?=[A-Za-z_])/g,'<$1');}
 function colIndex(name){let n=0;for(const c of name.toUpperCase())n=n*26+c.charCodeAt(0)-64;return n-1;}
 function colName(n){let out='';for(n++;n;n=Math.floor((n-1)/26))out=String.fromCharCode(65+(n-1)%26)+out;return out;}
 export function readXlsx(buffer){
@@ -49,11 +49,11 @@ export function readXlsx(buffer){
   const tag=m[0],id=attr(tag,'r:id'),target=relationships.get(id);if(!target)continue;
   const path=target.startsWith('/')?target.slice(1):posix.normalize(posix.join('xl',target));
   const xml=readXml(files,path),rows=[];
-  for(const rowMatch of xml.matchAll(/<row\b([^>]*)>([\s\S]*?)<\/row>/g)){
+  for(const rowMatch of xml.matchAll(/<row\b([^>]*?)(?:\/>|>([\s\S]*?)<\/row>)/g)){
    const rowTag=rowMatch[1],rowNo=+(attr(rowTag,'r')||rows.length+1);
    if(rowNo>20000)throw Error('Слишком много строк');
    const cells=[];
-   for(const c of rowMatch[2].matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
+   for(const c of (rowMatch[2]||'').matchAll(/<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)){
     const tag=c[1],body=c[2]||'',pos=attr(tag,'r'),type=attr(tag,'t')||'',idx=pos?colIndex((pos.match(/^[A-Z]+/i)||[''])[0]):cells.length;
     if(idx<0||idx>300)continue;
     let val=null;
@@ -70,7 +70,7 @@ export function readXlsx(buffer){
  if(!sheets.length)throw Error('В XLSX отсутствуют читаемые листы');
  return sheets;
 }
-function zip(files){
+export function zip(files){
  let offset=0;const locals=[],centrals=[];
  for(const [name,contents] of Object.entries(files)){
   const raw=Buffer.from(contents),content=deflateRawSync(raw),nameBuf=Buffer.from(name),crc=crc32(raw);
