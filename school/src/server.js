@@ -167,7 +167,7 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
    });send(res,200,outcome);return;
   }
   if(path==='/api/assignments'&&method==='GET'){
-   send(res,200,all(db,`SELECT a.*,t.name teacher_name,s.name student_name FROM assignments a JOIN teachers t ON t.id=a.teacher_id LEFT JOIN students s ON s.id=a.student_id ORDER BY a.starts_on DESC,a.id DESC LIMIT 2500`).map(padHours));return;
+   send(res,200,all(db,`SELECT a.*,t.name teacher_name,s.name student_name FROM assignments a JOIN teachers t ON t.id=a.teacher_id LEFT JOIN students s ON s.id=a.student_id ORDER BY a.starts_on DESC,a.id DESC`).map(padHours));return;
   }
   if(path==='/api/assignments'&&method==='POST'){
    const b=await parseBody(req),teacher=id(b.teacher_id),student=b.student_id?id(b.student_id):null,starts=requiredDate(b.starts_on||toDay()),ends=optDate(b.ends_on);

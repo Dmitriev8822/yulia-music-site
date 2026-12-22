@@ -3,7 +3,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(v||0));
 const today=()=>new Date().toLocaleDateString('sv-SE');
 const state={csrf:null,user:'',view:'dashboard',month:today().slice(0,7),data:{},importToken:null};
-const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Назначения часов',programs:'Программы и нормы',adjustments:'Корректировки',import:'Управление данными',history:'История изменений'};
+const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Учебная нагрузка',programs:'Программы и нормы',adjustments:'Корректировки месяца',import:'Управление данными',history:'История изменений'};
 let modal=null,timer=null;
 const labelCat=c=>c==='acc'?'Концертмейстерские':'Педагогические';
 const labelKind=k=>k==='missed'?'Пропущенные':'Дополнительные';
@@ -47,28 +47,76 @@ async function refresh(){
  const data=await load(view);if(view!==state.view)return;state.data[view]=data;
  ({dashboard,teachers,students,assignments,programs,adjustments,importView,history})[view==='import'?'importView':view]();
 }
+// Shared table controls: each table has independent filters and ordering.
+const tableCollator=new Intl.Collator('ru',{numeric:true,sensitivity:'base'});
+function filterText(v){return String(v??'').toLocaleLowerCase('ru').replace(/ё/g,'е').trim().replace(/\s+/g,' ');}
+function matchesCell(value,query){const v=filterText(value),q=filterText(query);return !q||(q.startsWith('=')?v===q.slice(1).trim():v.includes(q));}
+function matchesRow(cells,query,filters){
+ const combined=cells.map(filterText).join(' ');
+ return filterText(query).split(' ').every(word=>combined.includes(word))&&filters.every(([i,q])=>matchesCell(cells[i],q));
+}
+function numericCell(v){const s=String(v??'').trim().replace(/[\s\u00a0\u202f]/g,'').replace(',','.');return /^[-+]?\d+(?:\.\d+)?$/.test(s)?Number(s):null;}
+function compareCells(a,b){
+ const x=numericCell(a),y=numericCell(b);
+ if(x!==null&&y!==null)return x-y;
+ return tableCollator.compare(String(a??'').trim(),String(b??'').trim());
+}
 function table(headers,rows,empty='Записей пока нет'){
- if(!rows.length)return `<div class="empty">${esc(empty)}</div>`;
- return `<div class="table-wrap"><table><thead><tr>${headers.map(h=>`<th>${h}</th>`).join('')}</tr></thead><tbody>${rows.join('')}</tbody></table></div>`;
+ if(!rows.length)return '<div class="empty">'+esc(empty)+'</div>';
+ const dataCols=headers.map(h=>!!h&&h!=='Действия');
+ const heads=headers.map((h,i)=>'<th scope="col"'+(dataCols[i]?' aria-sort="none"':'')+'>'+(dataCols[i]?'<button type="button" class="table-sort" data-sort-col="'+i+'" aria-label="Сортировать: '+esc(h)+'">'+esc(h)+' <span aria-hidden="true">↕</span></button>':esc(h))+'</th>').join('');
+ const fields=headers.map((h,i)=>'<th>'+(dataCols[i]?'<input class="table-column-filter" data-filter-col="'+i+'" aria-label="Фильтр: '+esc(h)+'" placeholder="Фильтр" title="Поиск по столбцу; =значение для точного совпадения">':'')+'</th>').join('');
+ return '<div class="data-table"><div class="table-tools"><input type="search" data-table-search aria-label="Поиск по таблице" placeholder="Поиск по таблице"><button type="button" class="secondary mini" data-table-reset>Сбросить</button><span class="hint table-count" aria-live="polite">Записей: '+rows.filter(r=>!r.includes('class="total-row"')).length+'</span></div><div class="table-wrap"><table><thead><tr>'+heads+'</tr><tr class="table-filters">'+fields+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div><p class="hint table-no-results" hidden>Нет записей по выбранным фильтрам.</p></div>';
+}
+function tableRows(root){return [...root.querySelectorAll('tbody > tr:not(.total-row)')];}
+function tableCells(root,row){const headers=[...root.querySelectorAll('thead tr:first-child th')];return headers.map((h,i)=>h.querySelector('[data-sort-col]')?(row.cells[i]?.textContent||''):'');}
+function rememberOrder(root){tableRows(root).forEach((r,i)=>{if(r.dataset.initialOrder===undefined)r.dataset.initialOrder=String(i);});}
+function applyTableFilters(root){
+ rememberOrder(root);
+ const query=root.querySelector('[data-table-search]').value;
+ const filters=[...root.querySelectorAll('[data-filter-col]')].map(el=>[Number(el.dataset.filterCol),el.value]);
+ const rows=tableRows(root);
+ let shown=0;
+ for(const row of rows){row.hidden=!matchesRow(tableCells(root,row),query,filters);if(!row.hidden)shown++;}
+ root.querySelector('.table-count').textContent='Показано: '+shown+' из '+rows.length;
+ root.querySelector('.table-no-results').hidden=shown!==0;
+}
+function sortTable(root,button){
+ rememberOrder(root);
+ const col=Number(button.dataset.sortCol),head=button.closest('th');
+ const direction=head.getAttribute('aria-sort')==='ascending'?'descending':'ascending';
+ for(const b of root.querySelectorAll('[data-sort-col]')){b.closest('th').setAttribute('aria-sort','none');b.querySelector('span').textContent='↕';}
+ head.setAttribute('aria-sort',direction);button.querySelector('span').textContent=direction==='ascending'?'↑':'↓';
+ const rows=tableRows(root),body=root.querySelector('tbody'),total=body.querySelector('.total-row');
+ rows.sort((a,b)=>{const cmp=compareCells(a.cells[col]?.textContent,b.cells[col]?.textContent);return (direction==='ascending'?cmp:-cmp)||Number(a.dataset.initialOrder)-Number(b.dataset.initialOrder);});
+ for(const row of rows)body.insertBefore(row,total);
+}
+function resetTable(root){
+ rememberOrder(root);
+ for(const el of root.querySelectorAll('[data-table-search],[data-filter-col]'))el.value='';
+ for(const b of root.querySelectorAll('[data-sort-col]')){b.closest('th').setAttribute('aria-sort','none');b.querySelector('span').textContent='↕';}
+ const body=root.querySelector('tbody'),total=body.querySelector('.total-row');
+ for(const row of tableRows(root).sort((a,b)=>Number(a.dataset.initialOrder)-Number(b.dataset.initialOrder)))body.insertBefore(row,total);
+ applyTableFilters(root);
 }
 function dashboard(){
  const [o,adjustments]=state.data.dashboard,period=o.period,rows=o.rows,tot=rows.reduce((a,r)=>({ped:a.ped+r.ped,acc:a.acc+r.acc}),{ped:0,acc:0}),closed=period.status==='closed';
  const trs=rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.department)}</td><td class="number">${fmt(r.ped)}</td><td class="number">${fmt(r.acc)}</td><td class="number">${fmt(r.missed_ped)}</td><td class="number">${fmt(r.missed_acc)}</td><td class="number">${fmt(r.extra_ped)}</td><td class="number">${fmt(r.extra_acc)}</td></tr>`);
- trs.push(`<tr class="total-row"><td></td><td>ИТОГО</td><td></td><td class="number">${fmt(tot.ped)}</td><td class="number">${fmt(tot.acc)}</td><td colspan="4"></td></tr>`);
+ trs.push(`<tr class="total-row"><td></td><td>ИТОГО по всем</td><td></td><td class="number">${fmt(tot.ped)}</td><td class="number">${fmt(tot.acc)}</td><td colspan="4"></td></tr>`);
  content(`<div class="content-header"><div><h2>Нагрузка за ${esc(o.month)}</h2><p class="muted">Недельные часы на конец месяца; пропуски и дополнения — отдельно за месяц.</p></div><div class="actions"><span class="chip ${closed?'green':'amber'}">${closed?'Период закрыт':'Черновик'}</span><button class="secondary" data-action="export">Скачать XLSX</button>${closed?'':`<button class="primary" data-action="close-period">Закрыть месяц</button>`}</div></div><div class="kpi-grid"><div class="kpi"><label>Преподавателей</label><strong>${o.teachers}</strong><span>В справочнике</span></div><div class="kpi"><label>Учеников</label><strong>${o.students}</strong><span>Не завершили обучение</span></div><div class="kpi"><label>Педагогических часов</label><strong>${fmt(tot.ped)}</strong><span>В неделю</span></div><div class="kpi"><label>Концертмейстерских часов</label><strong>${fmt(tot.acc)}</strong><span>В неделю</span></div></div><section class="panel"><div class="panel-header"><h2>Ежемесячный табель</h2><span class="hint">${rows.length} сотрудников</span></div>${table(['№','Преподаватель','Отделение','Пед., нед.','Конц., нед.','Проп. пед., мес.','Проп. конц., мес.','Доп. пед., мес.','Доп. конц., мес.'],trs)}</section><p class="note">Форма Excel пока предварительная: исходный официальный табель ещё не предоставлен. Недельные часы нельзя складывать с месячными корректировками без утверждённой методики расчёта.</p>`);
 }
 function teachers(){
  const [arr]=state.data.teachers;
- content(`<div class="content-header"><p class="muted">Сотрудник может иметь педагогические и концертмейстерские часы одновременно.</p><button class="primary" data-action="add-teacher">+ Преподаватель</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по ФИО или отделению"></div><div id="searchable">${table(['ФИО','Отделение','Должность','Статус',''],arr.map(x=>`<tr data-search="${esc((x.name+' '+x.department).toLowerCase())}"><td><strong>${esc(x.name)}</strong></td><td>${esc(x.department)}</td><td>${esc(x.role)}</td><td><span class="chip ${x.active?'green':'gray'}">${x.active?'Работает':'Неактивен'}</span></td><td><button class="secondary mini" data-action="edit-teacher" data-id="${x.id}">Изменить</button></td></tr>`))}</div></section>`);
+ content(`<div class="content-header"><p class="muted">Сотрудник может иметь педагогические и концертмейстерские часы одновременно.</p><button class="primary" data-action="add-teacher">+ Преподаватель</button></div><section class="panel"><div id="searchable">${table(['ФИО','Отделение','Должность','Статус',''],arr.map(x=>`<tr data-search="${esc((x.name+' '+x.department).toLowerCase())}"><td><strong>${esc(x.name)}</strong></td><td>${esc(x.department)}</td><td>${esc(x.role)}</td><td><span class="chip ${x.active?'green':'gray'}">${x.active?'Работает':'Неактивен'}</span></td><td><button class="secondary mini" data-action="edit-teacher" data-id="${x.id}">Изменить</button></td></tr>`))}</div></section>`);
 }
 function students(){
  const [arr]=state.data.students;
- content(`<div class="content-header"><p class="muted">У каждого ученика могут быть несколько преподавателей и предметов.</p><button class="primary" data-action="add-student">+ Ученик</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по ученику, программе или отделению"></div>${table(['Ученик','Отделение','Программа','Класс','Обучение','Действия'],arr.map(s=>`<tr data-search="${esc((s.name+' '+s.department+' '+s.program_name).toLowerCase())}"><td><strong>${esc(s.name)}</strong></td><td>${esc(s.department)}</td><td>${esc(s.program_name||'Не указана')}</td><td>${esc(s.grade)}</td><td class="nowrap">${esc(s.started_on)} ${s.ended_on?`— ${esc(s.ended_on)}`:'· <span class="chip green">обучается</span>'}</td><td><div class="actions"><button class="secondary mini" data-action="edit-student" data-id="${s.id}">Изменить</button>${!s.ended_on?`<button class="secondary mini" data-action="transition" data-id="${s.id}">Перевести</button>`:''}</div></td></tr>`))}</section>`);
+ content(`<div class="content-header"><p class="muted">У каждого ученика могут быть несколько преподавателей и предметов.</p><button class="primary" data-action="add-student">+ Ученик</button></div><section class="panel">${table(['Ученик','Отделение','Программа','Класс','Обучение','Действия'],arr.map(s=>`<tr data-search="${esc((s.name+' '+s.department+' '+s.program_name).toLowerCase())}"><td><strong>${esc(s.name)}</strong></td><td>${esc(s.department)}</td><td>${esc(s.program_name||'Не указана')}</td><td>${esc(s.grade)}</td><td class="nowrap">${esc(s.started_on)} ${s.ended_on?`— ${esc(s.ended_on)}`:'· <span class="chip green">обучается</span>'}</td><td><div class="actions"><button class="secondary mini" data-action="edit-student" data-id="${s.id}">Изменить</button>${!s.ended_on?`<button class="secondary mini" data-action="transition" data-id="${s.id}">Перевести</button>`:''}</div></td></tr>`))}</section>`);
 }
 function assignments(){
  const [arr]=state.data.assignments;
  const rows=arr.map(a=>`<tr data-search="${esc((a.teacher_name+' '+a.student_name+' '+a.subject).toLowerCase())}"><td><strong>${esc(a.teacher_name)}</strong></td><td>${esc(a.student_name||'Группа / другая работа')}</td><td>${esc(a.subject)}</td><td>${esc(labelCat(a.category))}</td><td class="number">${fmt(a.hours)}</td><td>${esc(a.starts_on)}${a.ends_on?' — '+esc(a.ends_on):''}</td><td><span class="chip ${a.ends_on&&a.ends_on<today()?'gray':'green'}">${a.ends_on&&a.ends_on<today()?'Завершено':'Действует'}</span></td><td><button class="secondary mini" data-action="end-assignment" data-id="${a.id}">Изменить срок</button></td></tr>`);
- content(`<div class="content-header"><p class="muted">Недельные часы назначаются преподавателю по предмету, ученику или группе.</p><button class="primary" data-action="add-assignment">+ Назначить часы</button></div><section class="panel"><div class="toolbar"><input id="filter" placeholder="Поиск по преподавателю, ученику, предмету"></div>${table(['Преподаватель','Ученик','Предмет','Категория','Ч/нед','Период','Статус',''],rows)}</section>`);
+ content(`<div class="content-header"><p class="muted">Недельные часы назначаются преподавателю по предмету, ученику или группе.</p><button class="primary" data-action="add-assignment">+ Назначить часы</button></div><section class="panel">${table(['Преподаватель','Ученик','Предмет','Категория','Ч/нед','Период','Статус',''],rows)}</section>`);
 }
 function programs(){
  const [progs,rules]=state.data.programs;
@@ -169,7 +217,15 @@ $('#periodMonth').addEventListener('change',async e=>{state.month=e.target.value
 $('#logout').addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST'});}finally{state.csrf=null;$('#workspace').hidden=true;$('#login').hidden=false;}});
 $('#content').addEventListener('click',actions);
 $('#content').addEventListener('submit',e=>{if(e.target.id==='exchangeForm')exchangeUpload(e);});
-$('#content').addEventListener('input',e=>{if(e.target.id!=='filter')return;const q=e.target.value.toLocaleLowerCase('ru').trim();document.querySelectorAll('tr[data-search]').forEach(x=>x.hidden=!x.dataset.search.toLocaleLowerCase('ru').includes(q));});
+$('#content').addEventListener('input',e=>{
+ if(!e.target.matches('[data-table-search],[data-filter-col]'))return;
+ const root=e.target.closest('.data-table');if(root)applyTableFilters(root);
+});
+$('#content').addEventListener('click',e=>{
+ const button=e.target.closest('[data-sort-col],[data-table-reset]');if(!button)return;
+ const root=button.closest('.data-table');if(!root)return;
+ if(button.hasAttribute('data-table-reset'))resetTable(root);else sortTable(root,button);
+});
 $('#periodMonth').value=state.month;
 $('#jsStatus').hidden=true;
 enter().catch(async(err)=>{
