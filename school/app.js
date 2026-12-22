@@ -83,14 +83,23 @@ function importView(){
  content('<div class="content-header"><p class="muted">Единый формат Excel: выгрузите, отредактируйте и загрузите обратно.</p></div><section class="panel"><div class="panel-header"><h2>Управление данными</h2></div><div class="grid-2"><div><h3>Выгрузка</h3><p class="hint">Все рабочие записи и их ID. Закрытые табели и журнал сохраняются в резервной копии SQLite.</p><p class="space-top"><button class="primary" data-action="data-export">Скачать Excel</button> <button class="secondary" data-action="data-backup">Копия SQLite</button></p></div><form class="form" id="exchangeForm"><div class="upload"><strong>Загрузить Excel того же формата</strong><p class="hint">Не меняйте ID существующих записей. Для новых используйте свободные положительные ID. Удалённые из файла строки не удаляются из базы. Перед записью создаётся резервная копия.</p><input type="file" name="file" accept=".xlsx" required></div><button class="primary" type="submit">Проверить изменения</button></form></div><div id="exchangeResult"></div></section><p class="note">Если база изменилась после выгрузки, скачайте свежий Excel. Для перевода учеников используйте их карточки. Первичный архив нагрузки предварительно преобразуется в единый формат.</p>');
 }
 async function exchangeUpload(e){
- e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),file=form.elements.namedItem('file').files[0];if(!file)return;
- state.exchange=null;$('#exchangeResult').textContent='';button.disabled=true;
+ e.preventDefault();
+ // submit is delegated to #content; target is the form, currentTarget is the container.
+ const form=e.target,result=$('#exchangeResult'),button=form.querySelector('button[type="submit"]');
+ state.exchange=null;
+ if(!button||!result)return;
+ const originalLabel=button.textContent;
+ button.disabled=true;button.textContent='Проверка…';result.textContent='Чтение файла и проверка данных…';
  try{
+  const file=form.elements.namedItem('file')?.files?.[0];
+  if(!file)throw Error('Выберите Excel-файл');
+  if(file.size>10*1024*1024)throw Error('Максимальный размер файла — 10 МБ');
   const base64=await fileBase64(file),p=await api('/api/data/preview',{method:'POST',body:{base64}});
+  if($('#exchangeForm')!==form)return;
   state.exchange={base64,hash:p.hash};
   const totals=p.stats.reduce((a,s)=>[a[0]+s.added,a[1]+s.updated], [0,0]);
-  $('#exchangeResult').innerHTML='<div class="progress"><h3>Проверка пройдена</h3>'+table(['Раздел','Новые','Изменённые','Без изменений'],p.stats.map(s=>'<tr><td>'+esc(s.sheet)+'</td><td>'+s.added+'</td><td>'+s.updated+'</td><td>'+s.unchanged+'</td></tr>'))+p.stats.filter(s=>s.changed.length).map(s=>'<details><summary>'+esc(s.sheet)+' — примеры изменений</summary><ul class="list">'+s.changed.map(r=>'<li>'+esc(r.action==='add'?'Добавить':'Обновить')+' #'+r.id+' · '+esc(r.label)+'</li>').join('')+'</ul></details>').join('')+(totals[0]+totals[1]?'<p class="space-top"><button class="primary" data-action="data-commit">Подтвердить импорт</button></p>':'<p>Изменений нет.</p>')+'</div>';
- }catch(err){toast(err.message,true);$('#exchangeResult').textContent=err.message;}finally{button.disabled=false;}
+  result.innerHTML='<div class="progress"><h3>Проверка пройдена</h3>'+table(['Раздел','Новые','Изменённые','Без изменений'],p.stats.map(s=>'<tr><td>'+esc(s.sheet)+'</td><td>'+s.added+'</td><td>'+s.updated+'</td><td>'+s.unchanged+'</td></tr>'))+p.stats.filter(s=>s.changed.length).map(s=>'<details><summary>'+esc(s.sheet)+' — примеры изменений</summary><ul class="list">'+s.changed.map(r=>'<li>'+esc(r.action==='add'?'Добавить':'Обновить')+' #'+r.id+' · '+esc(r.label)+'</li>').join('')+'</ul></details>').join('')+(totals[0]+totals[1]?'<p class="space-top"><button class="primary" data-action="data-commit">Подтвердить импорт</button></p>':'<p>Изменений нет.</p>')+'</div>';
+ }catch(err){if($('#exchangeForm')===form){state.exchange=null;toast(err.message,true);result.textContent='Ошибка проверки: '+err.message;}}finally{button.disabled=false;button.textContent=originalLabel;}
 }
 function history(){
  const [arr]=state.data.history;
