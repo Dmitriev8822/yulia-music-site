@@ -6,6 +6,7 @@ import {randomBytes,createHash,scryptSync,timingSafeEqual} from 'node:crypto';
 import {openDB,get,all,run,transaction,audit,validDate,validMonth,monthEnd,hoursToInt,fromInt,ensurePeriod,assertOpen,monthlyRows} from './db.js';
 import {previewImport,commitImport} from './importer.js';
 import {writeXlsx} from './xlsx.js';
+import {exportData,previewData,commitData,backupBytes} from './exchange.js';
 
 const here=dirname(fileURLToPath(import.meta.url));
 // Passenger may start the process from the public document root. Resolve SQLite and other relative paths against the private app root.
@@ -69,6 +70,18 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
   if(path==='/api/me'&&method==='GET'){send(res,200,{user:session.username,csrf:session.csrf});return;}
   if(method!=='GET'&&(req.headers['x-csrf-token']!==session.csrf)){send(res,403,{error:'Неверный CSRF-токен'});return;}
   if(path==='/api/logout'&&method==='POST'){run(db,'DELETE FROM sessions WHERE hash=?',session.hash);send(res,200,{ok:true},{'Set-Cookie':'sid=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0'});return;}
+  if(path==='/api/data/export'&&method==='GET'){
+   const buf=exportData(db);res.writeHead(200,{'Content-Type':'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet','Content-Disposition':'attachment; filename="dshi-data.xlsx"','Cache-Control':'no-store'});res.end(buf);return;
+  }
+  if(path==='/api/data/backup'&&method==='GET'){
+   const buf=backupBytes(db);res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="dshi.sqlite"','Cache-Control':'no-store'});res.end(buf);return;
+  }
+  if((path==='/api/data/preview'||path==='/api/data/commit')&&method==='POST'){
+   const b=await parseBody(req,15*1024*1024);
+   if(typeof b.base64!=='string'||b.base64.length>14*1024*1024||!(/^[A-Za-z0-9+/]*={0,2}$/.test(b.base64)))throw Error('Некорректный XLSX');
+   const buf=Buffer.from(b.base64,'base64');
+   send(res,200,path.endsWith('/preview')?previewData(db,buf):commitData(db,buf,b.hash,session.username));return;
+  }
   if(path==='/api/overview'&&method==='GET'){
    const month=getMonth(url.searchParams.get('month'));ensurePeriod(db,month);
    send(res,200,{month,period:get(db,'SELECT * FROM periods WHERE month=?',month),rows:evaluateRows(db,month),teachers:Number(get(db,'SELECT COUNT(*) AS n FROM teachers').n),students:Number(get(db,'SELECT COUNT(*) AS n FROM students WHERE started_on <= ? AND (ended_on IS NULL OR ended_on >= ?)',monthEnd(month),monthEnd(month)).n),assignments:Number(get(db,'SELECT COUNT(*) AS n FROM assignments').n)});return;

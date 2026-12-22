@@ -63,7 +63,7 @@ chmod 700 "$1"
 REMOTE
 
 rsync -avz -e "$rsync_ssh" \
-  --exclude='.env' --exclude='data/' --exclude='tmp/' --exclude='node_modules/' \
+  --exclude='.env' --exclude='data/' --exclude='backups/' --exclude='tmp/' --exclude='node_modules/' \
   ./school/ "$remote:$app_root/"
 
 rsync -avz -e "$rsync_ssh" \

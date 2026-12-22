@@ -3,7 +3,7 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(v||0));
 const today=()=>new Date().toLocaleDateString('sv-SE');
 const state={csrf:null,user:'',view:'dashboard',month:today().slice(0,7),data:{},importToken:null};
-const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Назначения часов',programs:'Программы и нормы',adjustments:'Корректировки',import:'Импорт Excel',history:'История изменений'};
+const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Назначения часов',programs:'Программы и нормы',adjustments:'Корректировки',import:'Управление данными',history:'История изменений'};
 let modal=null,timer=null;
 const labelCat=c=>c==='acc'?'Концертмейстерские':'Педагогические';
 const labelKind=k=>k==='missed'?'Пропущенные':'Дополнительные';
@@ -79,7 +79,18 @@ function adjustments(){
  content(`<div class="content-header"><p class="muted">Больничные, командировки, замещения и дополнительные часы за выбранный месяц.</p>${closed?`<span class="chip green">Месяц закрыт</span>`:`<button class="primary" data-action="add-adjustment">+ Корректировка</button>`}</div><section class="panel">${table(['Преподаватель','Категория','Вид','Часы / месяц','Причина',''],arr.map(a=>`<tr><td>${esc(a.teacher_name)}</td><td>${esc(labelCat(a.category))}</td><td><span class="chip ${a.kind==='missed'?'amber':'green'}">${esc(labelKind(a.kind))}</span></td><td class="number">${fmt(a.hours)}</td><td>${esc(a.reason)}</td><td>${closed?'':`<button class="danger mini" data-action="del-adjustment" data-id="${a.id}">Удалить</button>`}</td></tr>`),'Корректировок нет')}</section><p class="note">Корректировки не пересчитывают недельную нагрузку. Формула пересчёта недельных часов в месячную оплату уточняется по официальному табелю.</p>`);
 }
 function importView(){
- content(`<div class="content-header"><p class="muted">Первичный перенос существующей нагрузки из Excel в базу.</p></div><section class="panel"><div class="panel-header"><h2>Импорт книг нагрузки</h2></div><div class="grid-2"><form class="form" id="importForm"><div class="upload"><strong>Выберите Excel-файл .xlsx</strong><p class="hint">Например, «Нагрузка струнное отделение.xlsx». Файл не публикуется.</p><input type="file" name="file" accept=".xlsx" required></div>${field('С какого дня действует указанная нагрузка',input('asOf',today(),'date','required'))}<button class="primary" type="submit">Проверить содержимое</button></form><div><h3>Как работает импорт</h3><ol class="list"><li>Распознаём листы с преподавателями и строками учеников.</li><li>Показываем, сколько будет создано записей и что требует проверки.</li><li>После подтверждения загружаем данные в базу. Повтор того же файла блокируется.</li><li>Неоднозначные текстовые упоминания концертмейстеров остаются в списке замечаний — их нужно внести вручную.</li></ol></div></div><div id="importResult"></div></section>`);
+ state.exchange=null;
+ content('<div class="content-header"><p class="muted">Единый формат Excel: выгрузите, отредактируйте и загрузите обратно.</p></div><section class="panel"><div class="panel-header"><h2>Управление данными</h2></div><div class="grid-2"><div><h3>Выгрузка</h3><p class="hint">Все рабочие записи и их ID. Закрытые табели и журнал сохраняются в резервной копии SQLite.</p><p class="space-top"><button class="primary" data-action="data-export">Скачать Excel</button> <button class="secondary" data-action="data-backup">Копия SQLite</button></p></div><form class="form" id="exchangeForm"><div class="upload"><strong>Загрузить Excel того же формата</strong><p class="hint">Не меняйте ID существующих записей. Для новых используйте свободные положительные ID. Удалённые из файла строки не удаляются из базы. Перед записью создаётся резервная копия.</p><input type="file" name="file" accept=".xlsx" required></div><button class="primary" type="submit">Проверить изменения</button></form></div><div id="exchangeResult"></div></section><p class="note">Если база изменилась после выгрузки, скачайте свежий Excel. Для перевода учеников используйте их карточки. Первичный архив нагрузки предварительно преобразуется в единый формат.</p>');
+}
+async function exchangeUpload(e){
+ e.preventDefault();const form=e.currentTarget,button=form.querySelector('button'),file=form.elements.namedItem('file').files[0];if(!file)return;
+ state.exchange=null;$('#exchangeResult').textContent='';button.disabled=true;
+ try{
+  const base64=await fileBase64(file),p=await api('/api/data/preview',{method:'POST',body:{base64}});
+  state.exchange={base64,hash:p.hash};
+  const totals=p.stats.reduce((a,s)=>[a[0]+s.added,a[1]+s.updated], [0,0]);
+  $('#exchangeResult').innerHTML='<div class="progress"><h3>Проверка пройдена</h3>'+table(['Раздел','Новые','Изменённые','Без изменений'],p.stats.map(s=>'<tr><td>'+esc(s.sheet)+'</td><td>'+s.added+'</td><td>'+s.updated+'</td><td>'+s.unchanged+'</td></tr>'))+p.stats.filter(s=>s.changed.length).map(s=>'<details><summary>'+esc(s.sheet)+' — примеры изменений</summary><ul class="list">'+s.changed.map(r=>'<li>'+esc(r.action==='add'?'Добавить':'Обновить')+' #'+r.id+' · '+esc(r.label)+'</li>').join('')+'</ul></details>').join('')+(totals[0]+totals[1]?'<p class="space-top"><button class="primary" data-action="data-commit">Подтвердить импорт</button></p>':'<p>Изменений нет.</p>')+'</div>';
+ }catch(err){toast(err.message,true);$('#exchangeResult').textContent=err.message;}finally{button.disabled=false;}
 }
 function history(){
  const [arr]=state.data.history;
@@ -114,7 +125,13 @@ async function actions(e){
  const action=btn.dataset.action,record=Number(btn.dataset.id);btn.disabled=true;
  try{
   const d=state.data[state.view];
-  if(action==='add-teacher')teacherDialog();
+  if(action==='data-export'||action==='data-backup'){
+   const backup=action==='data-backup',blob=await api(backup?'/api/data/backup':'/api/data/export'),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=backup?'dshi.sqlite':'dshi-data.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);
+  }else if(action==='data-commit'){
+   if(!state.exchange)throw Error('Сначала проверьте файл');if(!confirm('Записать проверенные изменения?'))return;
+   const r=await api('/api/data/commit',{method:'POST',body:state.exchange});state.exchange=null;
+   $('#exchangeResult').innerHTML='<p class="success-note">Импорт завершён. '+(r.backup?'Резервная копия создана.':'Изменений нет.')+'</p>';toast('Данные сохранены');
+  }else if(action==='add-teacher')teacherDialog();
   else if(action==='edit-teacher')teacherDialog(d[0].find(x=>x.id===record));
   else if(action==='add-student')studentDialog();
   else if(action==='edit-student')studentDialog(d[0].find(x=>x.id===record));
@@ -142,7 +159,7 @@ $('#navigation').addEventListener('click',async e=>{const b=e.target.closest('[d
 $('#periodMonth').addEventListener('change',async e=>{state.month=e.target.value;try{await refresh();}catch(err){toast(err.message,true);}});
 $('#logout').addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST'});}finally{state.csrf=null;$('#workspace').hidden=true;$('#login').hidden=false;}});
 $('#content').addEventListener('click',actions);
-$('#content').addEventListener('submit',e=>{if(e.target.id==='importForm')upload(e);});
+$('#content').addEventListener('submit',e=>{if(e.target.id==='exchangeForm')exchangeUpload(e);});
 $('#content').addEventListener('input',e=>{if(e.target.id!=='filter')return;const q=e.target.value.toLocaleLowerCase('ru').trim();document.querySelectorAll('tr[data-search]').forEach(x=>x.hidden=!x.dataset.search.toLocaleLowerCase('ru').includes(q));});
 $('#periodMonth').value=state.month;
 $('#jsStatus').hidden=true;
