@@ -143,6 +143,7 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
    if(started!==old.started_on&&get(db,'SELECT id FROM assignments WHERE student_id=? LIMIT 1',student))throw Error('Дату зачисления нельзя менять после назначения часов');
    transaction(db,()=>{
     run(db,'UPDATE students SET name=?,department=?,grade=?,notes=?,started_on=?,ended_on=? WHERE id=?',name(b.name),str(b.department,100),grade,str(b.notes,500),started,ended,student);
+    if(ended&&get(db,'SELECT id FROM assignments WHERE student_id=? AND starts_on>? LIMIT 1',student,ended))throw Error('Есть назначения после даты окончания обучения. Сначала проверьте будущую нагрузку.');
     if(ended)run(db,'UPDATE assignments SET ends_on=? WHERE student_id=? AND starts_on<=? AND (ends_on IS NULL OR ends_on>?)',ended,student,ended,ended);
     audit(db,session.username,'student',student,'update',JSON.stringify({name:b.name,ended_on:ended,grade}));
    });send(res,200,{ok:true});return;
@@ -171,7 +172,12 @@ export function createApp({db=openDB(),adminUsername=process.env.ADMIN_USERNAME|
   }
   if(path==='/api/assignments'&&method==='POST'){
    const b=await parseBody(req),teacher=id(b.teacher_id),student=b.student_id?id(b.student_id):null,starts=requiredDate(b.starts_on||toDay()),ends=optDate(b.ends_on);
-   must(get(db,'SELECT id FROM teachers WHERE id=?',teacher),'Преподаватель');if(student)must(get(db,'SELECT id FROM students WHERE id=?',student),'Ученик');if(ends&&ends<starts)throw Error('Неверный диапазон дат');
+   must(get(db,'SELECT id FROM teachers WHERE id=?',teacher),'Преподаватель');if(ends&&ends<starts)throw Error('Неверный диапазон дат');
+   if(student){
+    const s=must(get(db,'SELECT * FROM students WHERE id=?',student),'Ученик');
+    if(starts<s.started_on||s.ended_on&&(!ends||ends>s.ended_on||starts>s.ended_on))throw Error('Назначение должно находиться в периоде обучения ученика');
+    if(get(db,"SELECT id FROM assignments WHERE teacher_id=? AND student_id=? AND subject=? AND category=? AND starts_on<=COALESCE(?,'9999-12-31') AND COALESCE(ends_on,'9999-12-31')>=? LIMIT 1",teacher,student,name(b.subject),category(b.category),ends,starts))throw Error('Такое назначение уже действует в пересекающемся периоде');
+   }
    const r=run(db,'INSERT INTO assignments(teacher_id,student_id,subject,category,hours,starts_on,ends_on,origin,notes) VALUES(?,?,?,?,?,?,?,?,?)',teacher,student,name(b.subject),category(b.category),hoursToInt(b.hours),starts,ends,'manual',str(b.notes,600));
    audit(db,session.username,'assignment',Number(r.lastInsertRowid),'create',JSON.stringify({teacher,student,subject:b.subject,hours:b.hours,starts}));send(res,201,{id:Number(r.lastInsertRowid)});return;
   }

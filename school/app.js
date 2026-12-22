@@ -2,7 +2,7 @@ const $=s=>document.querySelector(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const fmt=v=>new Intl.NumberFormat('ru-RU',{maximumFractionDigits:2}).format(Number(v||0));
 const today=()=>new Date().toLocaleDateString('sv-SE');
-const state={csrf:null,user:'',view:'dashboard',month:today().slice(0,7),data:{},importToken:null};
+const state={csrf:null,user:'',view:'dashboard',month:today().slice(0,7),data:{},importToken:null,detail:null,request:0};
 const titles={dashboard:'Обзор и табель',teachers:'Преподаватели',students:'Ученики',assignments:'Учебная нагрузка',programs:'Программы и нормы',adjustments:'Корректировки месяца',import:'Управление данными',history:'История изменений'};
 let modal=null,timer=null;
 const labelCat=c=>c==='acc'?'Концертмейстерские':'Педагогические';
@@ -21,7 +21,7 @@ const input=(key,val='',type='text',attrs='')=>`<input name="${key}" type="${typ
 const selector=(key,values,val,empty)=>`<select name="${key}">${opts(values,val,empty)}</select>`;
 const choose=(key,entries,val)=>`<select name="${key}">${entries.map(([v,t])=>`<option value="${esc(v)}" ${String(v)===String(val)?'selected':''}>${esc(t)}</option>`).join('')}</select>`;
 const monthURL=()=>`?month=${encodeURIComponent(state.month)}`;
-function content(html){$('#content').innerHTML=html;}
+function content(html){$('#content').innerHTML=html;enhanceTables($('#content'));}
 function modalForm(title,html,onsubmit,submitText='Сохранить'){
  if(modal)modal.remove();modal=document.createElement('dialog');
  modal.innerHTML=`<div class="modal-inner"><div class="modal-top"><h2>${esc(title)}</h2><button class="secondary mini" type="button" data-dismiss>Закрыть</button></div><form class="form" id="modalForm">${html}<div class="form-footer"><button type="button" class="secondary" data-dismiss>Отмена</button><button type="submit" class="primary">${esc(submitText)}</button></div></form></div>`;
@@ -32,8 +32,8 @@ function modalForm(title,html,onsubmit,submitText='Сохранить'){
 }
 async function load(view){
  if(view==='dashboard')return Promise.all([api('/api/overview'+monthURL()),api('/api/adjustments'+monthURL())]);
- if(view==='teachers')return Promise.all([api('/api/teachers')]);
- if(view==='students')return Promise.all([api('/api/students'),api('/api/programs'),api('/api/teachers')]);
+ if(view==='teachers')return Promise.all([api('/api/teachers'),api('/api/assignments'),api('/api/students')]);
+ if(view==='students')return Promise.all([api('/api/students'),api('/api/programs'),api('/api/teachers'),api('/api/assignments')]);
  if(view==='assignments')return Promise.all([api('/api/assignments'),api('/api/teachers'),api('/api/students')]);
  if(view==='programs')return Promise.all([api('/api/programs'),api('/api/rules')]);
  if(view==='adjustments')return Promise.all([api('/api/adjustments'+monthURL()),api('/api/teachers'),api('/api/overview'+monthURL())]);
@@ -41,10 +41,11 @@ async function load(view){
  return [];
 }
 async function refresh(){
- const view=state.view;
- $('#pageTitle').textContent=titles[view];$('#periodMonth').value=state.month;
+ const view=state.view,request=++state.request;
+ $('#pageTitle').textContent=titles[view];$('#periodMonth').closest('.month-control').hidden=!['dashboard','adjustments'].includes(view);$('#periodMonth').value=state.month;
  document.querySelectorAll('.nav').forEach(x=>x.classList.toggle('active',x.dataset.view===view));
- const data=await load(view);if(view!==state.view)return;state.data[view]=data;
+ const data=await load(view);if(request!==state.request||view!==state.view)return;state.data[view]=data;
+ if(state.detail&&['teachers','students'].includes(view)){personCard();return;}
  ({dashboard,teachers,students,assignments,programs,adjustments,importView,history})[view==='import'?'importView':view]();
 }
 // Shared table controls: each table has independent filters and ordering.
@@ -61,25 +62,62 @@ function compareCells(a,b){
  if(x!==null&&y!==null)return x-y;
  return tableCollator.compare(String(a??'').trim(),String(b??'').trim());
 }
+function assignmentStatus(a,date=today()){
+ if(a.starts_on>date)return 'Запланировано';
+ if(a.ends_on&&a.ends_on<date)return 'Завершено';
+ return 'Действует';
+}
+function studentStatus(s,date=today()){
+ if(s.started_on>date)return 'Зачисление запланировано';
+ if(s.ended_on&&s.ended_on<date)return 'Завершено';
+ return 'Обучается';
+}
+function activeLoads(rows,date=today()){return rows.filter(a=>assignmentStatus(a,date)==='Действует');}
+function loadTotals(rows){
+ return rows.reduce((t,a)=>{if(a.category==='acc')t.acc+=Math.round(Number(a.hours)*100);else t.ped+=Math.round(Number(a.hours)*100);return t;},{ped:0,acc:0});
+}
+function loadSummary(rows){const t=loadTotals(rows);return {ped:t.ped/100,acc:t.acc/100,total:(t.ped+t.acc)/100};}
 function table(headers,rows,empty='Записей пока нет'){
  if(!rows.length)return '<div class="empty">'+esc(empty)+'</div>';
  const dataCols=headers.map(h=>!!h&&h!=='Действия');
  const heads=headers.map((h,i)=>'<th scope="col"'+(dataCols[i]?' aria-sort="none"':'')+'>'+(dataCols[i]?'<button type="button" class="table-sort" data-sort-col="'+i+'" aria-label="Сортировать: '+esc(h)+'">'+esc(h)+' <span aria-hidden="true">↕</span></button>':esc(h))+'</th>').join('');
  const fields=headers.map((h,i)=>'<th>'+(dataCols[i]?'<input class="table-column-filter" data-filter-col="'+i+'" aria-label="Фильтр: '+esc(h)+'" placeholder="Фильтр" title="Поиск по столбцу; =значение для точного совпадения">':'')+'</th>').join('');
- return '<div class="data-table"><div class="table-tools"><input type="search" data-table-search aria-label="Поиск по таблице" placeholder="Поиск по таблице"><button type="button" class="secondary mini" data-table-reset>Сбросить</button><span class="hint table-count" aria-live="polite">Записей: '+rows.filter(r=>!r.includes('class="total-row"')).length+'</span></div><div class="table-wrap"><table><thead><tr>'+heads+'</tr><tr class="table-filters">'+fields+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div><p class="hint table-no-results" hidden>Нет записей по выбранным фильтрам.</p></div>';
+ return '<div class="data-table"><div class="table-tools"><input type="search" data-table-search aria-label="Поиск по таблице" placeholder="Поиск по таблице"><button type="button" class="secondary mini" data-table-advanced aria-expanded="false">Фильтры</button><button type="button" class="secondary mini" data-table-reset>Сбросить</button><span class="hint table-count" aria-live="polite">Записей: '+rows.filter(r=>!r.includes('class="total-row"')).length+'</span></div><div class="table-wrap"><table><thead><tr>'+heads+'</tr><tr class="table-filters" hidden>'+fields+'</tr></thead><tbody>'+rows.join('')+'</tbody></table></div><p class="hint table-no-results" hidden>Нет записей по выбранным фильтрам.</p><div class="table-pagination" hidden><button type="button" class="secondary mini" data-table-page="prev">Назад</button><span class="hint" data-page-label></span><button type="button" class="secondary mini" data-table-page="next">Далее</button><label class="hint">На странице <select data-table-size><option>50</option><option>100</option><option value="all">Все</option></select></label></div></div>';
 }
 function tableRows(root){return [...root.querySelectorAll('tbody > tr:not(.total-row)')];}
 function tableCells(root,row){const headers=[...root.querySelectorAll('thead tr:first-child th')];return headers.map((h,i)=>h.querySelector('[data-sort-col]')?(row.cells[i]?.textContent||''):'');}
 function rememberOrder(root){tableRows(root).forEach((r,i)=>{if(r.dataset.initialOrder===undefined)r.dataset.initialOrder=String(i);});}
-function applyTableFilters(root){
+function enhanceTables(container){
+ for(const root of container.querySelectorAll('.data-table')){
+  const rows=tableRows(root);
+  for(const input of root.querySelectorAll('[data-filter-col]')){
+   const i=Number(input.dataset.filterCol),h=root.querySelectorAll('thead tr:first-child th')[i]?.textContent||'';
+   if(!/Отделение|Статус|Категория|Класс|Программа|Роль|Тип|Вид|Должность|Предмет/.test(h))continue;
+   const values=[...new Set(rows.map(r=>r.cells[i]?.textContent.trim()).filter(Boolean))].sort(compareCells);
+   if(!values.length||values.length>100)continue;
+   const select=document.createElement('select');select.className=input.className;select.dataset.filterCol=String(i);select.setAttribute('aria-label',input.getAttribute('aria-label'));
+   select.add(new Option('Все',''));for(const v of values)select.add(new Option(v,'='+v));
+   input.replaceWith(select);
+  }
+  applyTableFilters(root);
+ }
+}
+function applyTableFilters(root,{resetPage=false}={}){
  rememberOrder(root);
  const query=root.querySelector('[data-table-search]').value;
  const filters=[...root.querySelectorAll('[data-filter-col]')].map(el=>[Number(el.dataset.filterCol),el.value]);
- const rows=tableRows(root);
- let shown=0;
- for(const row of rows){row.hidden=!matchesRow(tableCells(root,row),query,filters);if(!row.hidden)shown++;}
- root.querySelector('.table-count').textContent='Показано: '+shown+' из '+rows.length;
- root.querySelector('.table-no-results').hidden=shown!==0;
+ const rows=tableRows(root),matching=rows.filter(row=>matchesRow(tableCells(root,row),query,filters));
+ const size=root.querySelector('[data-table-size]')?.value||'50',per=size==='all'?Math.max(1,matching.length):Number(size);
+ const pages=Math.max(1,Math.ceil(matching.length/per)),page=Math.min(pages,Math.max(1,resetPage?1:Number(root.dataset.page)||1));
+ root.dataset.page=String(page);
+ const visible=new Set(matching.slice((page-1)*per,page*per));
+ for(const row of rows)row.hidden=!visible.has(row);
+ root.querySelector('.table-count').textContent='Найдено: '+matching.length+' из '+rows.length;
+ root.querySelector('.table-no-results').hidden=matching.length!==0;
+ const pagination=root.querySelector('.table-pagination');pagination.hidden=rows.length<=50;
+ root.querySelector('[data-page-label]').textContent=page+' / '+pages;
+ root.querySelector('[data-table-page="prev"]').disabled=page<=1;
+ root.querySelector('[data-table-page="next"]').disabled=page>=pages;
 }
 function sortTable(root,button){
  rememberOrder(root);
@@ -90,6 +128,7 @@ function sortTable(root,button){
  const rows=tableRows(root),body=root.querySelector('tbody'),total=body.querySelector('.total-row');
  rows.sort((a,b)=>{const cmp=compareCells(a.cells[col]?.textContent,b.cells[col]?.textContent);return (direction==='ascending'?cmp:-cmp)||Number(a.dataset.initialOrder)-Number(b.dataset.initialOrder);});
  for(const row of rows)body.insertBefore(row,total);
+ applyTableFilters(root,{resetPage:true});
 }
 function resetTable(root){
  rememberOrder(root);
@@ -97,26 +136,58 @@ function resetTable(root){
  for(const b of root.querySelectorAll('[data-sort-col]')){b.closest('th').setAttribute('aria-sort','none');b.querySelector('span').textContent='↕';}
  const body=root.querySelector('tbody'),total=body.querySelector('.total-row');
  for(const row of tableRows(root).sort((a,b)=>Number(a.dataset.initialOrder)-Number(b.dataset.initialOrder)))body.insertBefore(row,total);
- applyTableFilters(root);
+ applyTableFilters(root,{resetPage:true});
 }
 function dashboard(){
  const [o,adjustments]=state.data.dashboard,period=o.period,rows=o.rows,tot=rows.reduce((a,r)=>({ped:a.ped+r.ped,acc:a.acc+r.acc}),{ped:0,acc:0}),closed=period.status==='closed';
- const trs=rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${esc(r.name)}</strong></td><td>${esc(r.department)}</td><td class="number">${fmt(r.ped)}</td><td class="number">${fmt(r.acc)}</td><td class="number">${fmt(r.missed_ped)}</td><td class="number">${fmt(r.missed_acc)}</td><td class="number">${fmt(r.extra_ped)}</td><td class="number">${fmt(r.extra_acc)}</td></tr>`);
+ const trs=rows.map((r,i)=>`<tr><td>${i+1}</td><td>${personLink('teacher',r.id,r.name)}</td><td>${esc(r.department)}</td><td class="number">${fmt(r.ped)}</td><td class="number">${fmt(r.acc)}</td><td class="number">${fmt(r.missed_ped)}</td><td class="number">${fmt(r.missed_acc)}</td><td class="number">${fmt(r.extra_ped)}</td><td class="number">${fmt(r.extra_acc)}</td></tr>`);
  trs.push(`<tr class="total-row"><td></td><td>ИТОГО по всем</td><td></td><td class="number">${fmt(tot.ped)}</td><td class="number">${fmt(tot.acc)}</td><td colspan="4"></td></tr>`);
- content(`<div class="content-header"><div><h2>Нагрузка за ${esc(o.month)}</h2><p class="muted">Недельные часы на конец месяца; пропуски и дополнения — отдельно за месяц.</p></div><div class="actions"><span class="chip ${closed?'green':'amber'}">${closed?'Период закрыт':'Черновик'}</span><button class="secondary" data-action="export">Скачать XLSX</button>${closed?'':`<button class="primary" data-action="close-period">Закрыть месяц</button>`}</div></div><div class="kpi-grid"><div class="kpi"><label>Преподавателей</label><strong>${o.teachers}</strong><span>В справочнике</span></div><div class="kpi"><label>Учеников</label><strong>${o.students}</strong><span>Не завершили обучение</span></div><div class="kpi"><label>Педагогических часов</label><strong>${fmt(tot.ped)}</strong><span>В неделю</span></div><div class="kpi"><label>Концертмейстерских часов</label><strong>${fmt(tot.acc)}</strong><span>В неделю</span></div></div><section class="panel"><div class="panel-header"><h2>Ежемесячный табель</h2><span class="hint">${rows.length} сотрудников</span></div>${table(['№','Преподаватель','Отделение','Пед., нед.','Конц., нед.','Проп. пед., мес.','Проп. конц., мес.','Доп. пед., мес.','Доп. конц., мес.'],trs)}</section><p class="note">Форма Excel пока предварительная: исходный официальный табель ещё не предоставлен. Недельные часы нельзя складывать с месячными корректировками без утверждённой методики расчёта.</p>`);
+ content(`<div class="content-header"><div><h2>Нагрузка за ${esc(o.month)}</h2><p class="muted">Недельные часы на конец месяца; пропуски и дополнения — отдельно за месяц.</p></div><div class="actions"><span class="chip ${closed?'green':'amber'}">${closed?'Период закрыт':'Черновик'}</span><button class="secondary" data-action="go-adjustments">Корректировки</button><button class="secondary" data-action="export">Скачать XLSX</button>${closed?'':`<button class="primary" data-action="close-period">Закрыть месяц</button>`}</div></div><div class="kpi-grid"><div class="kpi"><label>Преподавателей</label><strong>${o.teachers}</strong><span>В справочнике</span></div><div class="kpi"><label>Записей обучения</label><strong>${o.students}</strong><span>На конец выбранного месяца</span></div><div class="kpi"><label>Педагогических часов</label><strong>${fmt(tot.ped)}</strong><span>В неделю</span></div><div class="kpi"><label>Концертмейстерских часов</label><strong>${fmt(tot.acc)}</strong><span>В неделю</span></div></div><section class="panel"><div class="panel-header"><h2>Ежемесячный табель</h2><span class="hint">${rows.length} сотрудников</span></div>${table(['№','Преподаватель','Отделение','Пед., нед.','Конц., нед.','Проп. пед., мес.','Проп. конц., мес.','Доп. пед., мес.','Доп. конц., мес.'],trs)}</section><p class="note">Форма Excel пока предварительная: исходный официальный табель ещё не предоставлен. Недельные часы нельзя складывать с месячными корректировками без утверждённой методики расчёта.</p>`);
+}
+function personLink(kind,id,name){
+ return id?'<button type="button" class="text-link" data-action="open-'+kind+'" data-id="'+Number(id)+'">'+esc(name)+'</button>':esc(name);
 }
 function teachers(){
- const [arr]=state.data.teachers;
- content(`<div class="content-header"><p class="muted">Сотрудник может иметь педагогические и концертмейстерские часы одновременно.</p><button class="primary" data-action="add-teacher">+ Преподаватель</button></div><section class="panel"><div id="searchable">${table(['ФИО','Отделение','Должность','Статус',''],arr.map(x=>`<tr data-search="${esc((x.name+' '+x.department).toLowerCase())}"><td><strong>${esc(x.name)}</strong></td><td>${esc(x.department)}</td><td>${esc(x.role)}</td><td><span class="chip ${x.active?'green':'gray'}">${x.active?'Работает':'Неактивен'}</span></td><td><button class="secondary mini" data-action="edit-teacher" data-id="${x.id}">Изменить</button></td></tr>`))}</div></section>`);
+ const [arr,loads]=state.data.teachers,active=activeLoads(loads),byTeacher=new Map();
+ for(const row of active){if(!byTeacher.has(row.teacher_id))byTeacher.set(row.teacher_id,[]);byTeacher.get(row.teacher_id).push(row);}
+ content('<div class="content-header"><p class="muted">Откройте ФИО, чтобы увидеть учеников и часы преподавателя на сегодня.</p><button class="primary" data-action="add-teacher">+ Преподаватель</button></div><section class="panel">'+table(['ФИО','Отделение','Должность','Статус','Ч/нед'],arr.map(x=>'<tr><td>'+personLink('teacher',x.id,x.name)+'</td><td>'+esc(x.department)+'</td><td>'+esc(x.role)+'</td><td><span class="chip '+(x.active?'green':'gray')+'">'+(x.active?'Работает':'Неактивен')+'</span></td><td class="number">'+fmt(loadSummary(byTeacher.get(x.id)||[]).total)+'</td></tr>'))+'</section>');
 }
 function students(){
  const [arr]=state.data.students;
- content(`<div class="content-header"><p class="muted">У каждого ученика могут быть несколько преподавателей и предметов.</p><button class="primary" data-action="add-student">+ Ученик</button></div><section class="panel">${table(['Ученик','Отделение','Программа','Класс','Обучение','Действия'],arr.map(s=>`<tr data-search="${esc((s.name+' '+s.department+' '+s.program_name).toLowerCase())}"><td><strong>${esc(s.name)}</strong></td><td>${esc(s.department)}</td><td>${esc(s.program_name||'Не указана')}</td><td>${esc(s.grade)}</td><td class="nowrap">${esc(s.started_on)} ${s.ended_on?`— ${esc(s.ended_on)}`:'· <span class="chip green">обучается</span>'}</td><td><div class="actions"><button class="secondary mini" data-action="edit-student" data-id="${s.id}">Изменить</button>${!s.ended_on?`<button class="secondary mini" data-action="transition" data-id="${s.id}">Перевести</button>`:''}</div></td></tr>`))}</section>`);
+ content('<div class="content-header"><p class="muted">Откройте ФИО для просмотра предметов, педагогов и действий с обучением.</p><button class="primary" data-action="add-student">+ Ученик</button></div><section class="panel">'+table(['Ученик','Отделение','Программа','Класс','Статус'],arr.map(s=>'<tr><td>'+personLink('student',s.id,s.name)+'</td><td>'+esc(s.department)+'</td><td>'+esc(s.program_name||'Не указана')+'</td><td>'+esc(s.grade)+'</td><td><span class="chip '+(studentStatus(s)==='Обучается'?'green':'gray')+'">'+studentStatus(s)+'</span></td></tr>'))+'</section>');
+}
+function assignmentRows(arr,{compact=false,kind=''}={}){
+ return arr.map(a=>{
+  const status=assignmentStatus(a),cells=[];
+  if(kind!=='teacher')cells.push(personLink('teacher',a.teacher_id,a.teacher_name));
+  if(kind!=='student')cells.push(personLink('student',a.student_id,a.student_name||'Группа / другая работа'));
+  cells.push(esc(a.subject),esc(labelCat(a.category)),fmt(a.hours),esc(a.starts_on)+(a.ends_on?' — '+esc(a.ends_on):''),'<span class="chip '+(status==='Действует'?'green':'gray')+'">'+status+'</span>','<button class="secondary mini" data-action="end-assignment" data-id="'+a.id+'">Изменить срок</button>');
+  return '<tr>'+cells.map(x=>'<td>'+x+'</td>').join('')+'</tr>';
+ });
+}
+function loadTable(arr,kind=''){
+ const headers=[...(kind==='teacher'?[]:['Преподаватель']),...(kind==='student'?[]:['Ученик']),'Предмет','Категория','Ч/нед','Период','Статус','Действия'];
+ return table(headers,assignmentRows(arr,{kind}),'Назначений нет');
 }
 function assignments(){
- const [arr]=state.data.assignments;
- const rows=arr.map(a=>`<tr data-search="${esc((a.teacher_name+' '+a.student_name+' '+a.subject).toLowerCase())}"><td><strong>${esc(a.teacher_name)}</strong></td><td>${esc(a.student_name||'Группа / другая работа')}</td><td>${esc(a.subject)}</td><td>${esc(labelCat(a.category))}</td><td class="number">${fmt(a.hours)}</td><td>${esc(a.starts_on)}${a.ends_on?' — '+esc(a.ends_on):''}</td><td><span class="chip ${a.ends_on&&a.ends_on<today()?'gray':'green'}">${a.ends_on&&a.ends_on<today()?'Завершено':'Действует'}</span></td><td><button class="secondary mini" data-action="end-assignment" data-id="${a.id}">Изменить срок</button></td></tr>`);
- content(`<div class="content-header"><p class="muted">Недельные часы назначаются преподавателю по предмету, ученику или группе.</p><button class="primary" data-action="add-assignment">+ Назначить часы</button></div><section class="panel">${table(['Преподаватель','Ученик','Предмет','Категория','Ч/нед','Период','Статус',''],rows)}</section>`);
+ const [arr]=state.data.assignments,active=activeLoads(arr),tot=loadSummary(active);
+ const old=arr.filter(a=>assignmentStatus(a)!=='Действует');
+ content('<div class="content-header"><p class="muted">Действующие недельные часы на сегодня. История и будущие назначения — ниже.</p><button class="primary" data-action="add-assignment">+ Назначить часы</button></div><div class="summary-strip"><span>Педагогические: <strong>'+fmt(tot.ped)+'</strong></span><span>Концертмейстерские: <strong>'+fmt(tot.acc)+'</strong></span><span>Всего: <strong>'+fmt(tot.total)+' ч/нед</strong></span></div><section class="panel">'+loadTable(active)+'</section><details class="panel"><summary>Завершённые и будущие назначения ('+old.length+')</summary>'+loadTable(old)+'</details>');
+}
+function personCard(){
+ const kind=state.view==='teachers'?'teacher':'student',data=state.data[state.view],person=data[0].find(x=>x.id===state.detail.id);
+ if(!person){state.detail=null;state.view==='teachers'?teachers():students();return;}
+ const loads=kind==='teacher'?data[1]:data[3],related=loads.filter(a=>a[kind+'_id']===person.id),active=activeLoads(related),old=related.filter(a=>assignmentStatus(a)!=='Действует'),tot=loadSummary(active);
+ const count=new Set(active.map(a=>a[kind==='teacher'?'student_id':'teacher_id']).filter(Boolean)).size;
+ const subject=kind==='teacher'?'учеников (записей обучения)':'преподавателей';
+ const description=kind==='teacher'?esc(person.role)+' · '+(person.active?'Работает':'Неактивен'):esc(person.program_name||'Без программы')+' · '+esc(person.grade)+' класс · '+studentStatus(person);
+ const dates=kind==='student'?'<p class="hint">Период обучения: '+esc(person.started_on)+(person.ended_on?' — '+esc(person.ended_on):' — по настоящее время')+'</p>':'';
+ const notes=kind==='student'&&person.notes?'<p class="hint">'+esc(person.notes)+'</p>':'';
+ const transition=kind==='student'&&studentStatus(person)==='Обучается'?'<button class="secondary" data-action="transition" data-id="'+person.id+'">Перевести</button>':'';
+ const edit='<button class="secondary" data-action="edit-'+kind+'" data-id="'+person.id+'">Изменить</button>';
+ const assign=kind==='teacher'?!!person.active:studentStatus(person)==='Обучается';
+ $('#pageTitle').textContent=kind==='teacher'?'Карточка преподавателя':'Карточка ученика';
+ content('<div class="content-header"><button class="secondary" data-action="back-list">← К списку</button><div class="actions">'+edit+transition+(assign?'<button class="primary" data-action="add-assignment">+ Назначить часы</button>':'')+'</div></div><section class="panel person-head"><h2>'+esc(person.name)+'</h2><p class="muted">'+esc(person.department||'Отделение не указано')+' · '+description+'</p>'+dates+notes+'<div class="summary-strip"><span><strong>'+count+'</strong> '+subject+'</span><span>Педагогические: <strong>'+fmt(tot.ped)+'</strong></span><span>Концертмейстерские: <strong>'+fmt(tot.acc)+'</strong></span><span>Всего: <strong>'+fmt(tot.total)+' ч/нед</strong></span></div><p class="hint">Действующие назначения на '+today()+'. Групповая нагрузка без привязки к ученику учитывается только у преподавателя.</p></section><section class="panel"><div class="panel-header"><h2>Текущие назначения</h2></div>'+loadTable(active,kind)+'</section><details class="panel"><summary>История и будущие назначения ('+old.length+')</summary>'+loadTable(old,kind)+'</details>');
 }
 function programs(){
  const [progs,rules]=state.data.programs;
@@ -163,9 +234,13 @@ function transitionDialog(s){
  const programs=state.data.students[1];
  modalForm('Перевести ученика: '+s.name,`<p class="hint">С указанной даты действующие назначения переносятся на новый класс. Если норма найдена, часы пересчитываются; иначе часы сохраняются с пометкой для проверки.</p>${field('Новый класс',input('grade',s.grade+1,'number','required min="1" max="12"'))}${field('Программа',selector('program_id',programs,s.program_id))}${field('Дата начала нового класса',input('effective_on',today(),'date','required'))}`,async v=>{const r=await api('/api/students/'+s.id+'/transition',{method:'POST',body:v});if(r.requiresReview)toast(`Требуют проверки: ${r.requiresReview} назначений`);},'Перевести');
 }
-function assignmentDialog(a){const [,teachers,students]=state.data.assignments;
+function assignmentDialog(a){
+ const d=state.data[state.view];
+ const teachers=state.view==='teachers'?d[0]:state.view==='students'?d[2]:d[1];
+ const students=state.view==='teachers'?d[2]:state.view==='students'?d[0]:d[2];
+ const teacherId=state.view==='teachers'?state.detail?.id:null,studentId=state.view==='students'?state.detail?.id:null;
  if(a){modalForm('Изменить срок назначения',`${field('Окончание (последний день начисления)',input('ends_on',a.ends_on||today(),'date','required'))}${field('Причина',input('reason','','text','required'))}${field('Комментарий',`<textarea name="notes">${esc(a.notes)}</textarea>`)}`,v=>api('/api/assignments/'+a.id,{method:'PUT',body:v}));return;}
- modalForm('Назначить недельные часы',`${field('Преподаватель',selector('teacher_id',teachers,null))}${field('Ученик (необязательно)',selector('student_id',students,null,'Групповая или иная нагрузка'))}<div class="field-row">${field('Предмет',input('subject','Специальность','text','required'))}${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}</div><div class="field-row three">${field('Часов в неделю',input('hours',1,'number','step="0.01" min="0" max="1000" required'))}${field('С',input('starts_on',today(),'date','required'))}${field('По (необязательно)',input('ends_on','','date'))}</div>${field('Причина / пояснение',`<textarea name="notes"></textarea>`)}`,v=>api('/api/assignments',{method:'POST',body:v}));}
+ modalForm('Назначить недельные часы',`${field('Преподаватель',selector('teacher_id',teachers.filter(t=>t.active),teacherId))}${field('Ученик (необязательно)',selector('student_id',students.filter(s=>studentStatus(s)!=='Завершено'),studentId,'Групповая или иная нагрузка'))}<div class="field-row">${field('Предмет',input('subject','Специальность','text','required'))}${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}</div><div class="field-row three">${field('Часов в неделю',input('hours',1,'number','step="0.01" min="0" max="1000" required'))}${field('С',input('starts_on',today(),'date','required'))}${field('По (необязательно)',input('ends_on','','date'))}</div>${field('Причина / пояснение',`<textarea name="notes"></textarea>`)}`,v=>api('/api/assignments',{method:'POST',body:v}));}
 function programDialog(){modalForm('Новая учебная программа',`${field('Название',input('name','','text','required'))}${field('Отделение',input('department','','text','required'))}<div class="field-row">${field('Тип',choose('kind',[['ДПП','ДПП'],['ДОП','ДОП']],'ДПП'))}${field('Срок обучения (лет)',input('duration',8,'number','min="1" max="12" required'))}</div>`,v=>api('/api/programs',{method:'POST',body:v}));}
 function ruleDialog(){const [progs]=state.data.programs;modalForm('Норма недельных часов',`${field('Программа',selector('program_id',progs,null))}<div class="field-row">${field('Класс',input('grade',1,'number','min="1" max="12" required'))}${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}</div>${field('Предмет',input('subject','Специальность','text','required'))}${field('Часов в неделю',input('hours',2,'number','step="0.01" min="0" required'))}`,v=>api('/api/rules',{method:'POST',body:v}),'Записать норму');}
 function adjustmentDialog(){const [,teachers]=state.data.adjustments;modalForm('Корректировка за '+state.month,`${field('Преподаватель',selector('teacher_id',teachers,null))}<div class="field-row">${field('Категория',choose('category',[['ped','Педагогические'],['acc','Концертмейстерские']],'ped'))}${field('Вид',choose('kind',[['extra','Дополнительные часы'],['missed','Пропущенные часы']],'extra'))}</div>${field('Количество часов за месяц',input('hours',1,'number','step="0.01" min="0.01" required'))}${field('Причина',input('reason','','text','required'))}`,v=>api('/api/adjustments',{method:'POST',body:{...v,month:state.month}}));}
@@ -188,13 +263,19 @@ async function actions(e){
    if(!state.exchange)throw Error('Сначала проверьте файл');if(!confirm('Записать проверенные изменения?'))return;
    const r=await api('/api/data/commit',{method:'POST',body:state.exchange});state.exchange=null;
    $('#exchangeResult').innerHTML='<p class="success-note">Импорт завершён. '+(r.backup?'Резервная копия создана.':'Изменений нет.')+'</p>';toast('Данные сохранены');
+  }else if(action==='open-teacher'||action==='open-student'){
+   state.view=action==='open-teacher'?'teachers':'students';state.detail={id:record};await refresh();
+  }else if(action==='back-list'){
+   state.detail=null;await refresh();
+  }else if(action==='go-adjustments'){
+   state.view='adjustments';state.detail=null;await refresh();
   }else if(action==='add-teacher')teacherDialog();
   else if(action==='edit-teacher')teacherDialog(d[0].find(x=>x.id===record));
   else if(action==='add-student')studentDialog();
   else if(action==='edit-student')studentDialog(d[0].find(x=>x.id===record));
   else if(action==='transition')transitionDialog(d[0].find(x=>x.id===record));
   else if(action==='add-assignment')assignmentDialog();
-  else if(action==='end-assignment')assignmentDialog(d[0].find(x=>x.id===record));
+  else if(action==='end-assignment')assignmentDialog((state.view==='teachers'?d[1]:state.view==='students'?d[3]:d[0]).find(x=>x.id===record));
   else if(action==='add-program')programDialog();
   else if(action==='add-rule')ruleDialog();
   else if(action==='add-adjustment')adjustmentDialog();
@@ -212,19 +293,26 @@ async function enter(){const me=await api('/api/me');state.csrf=me.csrf;state.us
 $('#loginForm').addEventListener('submit',async e=>{e.preventDefault();const form=e.currentTarget,button=form.querySelector('button');button.disabled=true;const originalLabel=button.textContent;button.textContent='Проверка входа…';$('#loginError').hidden=true;
  try{const b=Object.fromEntries(new FormData(form));const r=await api('/api/login',{method:'POST',body:b});state.csrf=r.csrf;await enter();}catch(err){$('#loginError').textContent=err.message;$('#loginError').hidden=false;}finally{button.disabled=false;button.textContent=originalLabel;}
 });
-$('#navigation').addEventListener('click',async e=>{const b=e.target.closest('[data-view]');if(!b)return;state.view=b.dataset.view;state.importToken=null;try{await refresh();}catch(err){toast(err.message,true);}});
+$('#navigation').addEventListener('click',async e=>{const b=e.target.closest('[data-view]');if(!b)return;state.view=b.dataset.view;state.detail=null;state.importToken=null;try{await refresh();}catch(err){toast(err.message,true);}});
 $('#periodMonth').addEventListener('change',async e=>{state.month=e.target.value;try{await refresh();}catch(err){toast(err.message,true);}});
 $('#logout').addEventListener('click',async()=>{try{await api('/api/logout',{method:'POST'});}finally{state.csrf=null;$('#workspace').hidden=true;$('#login').hidden=false;}});
 $('#content').addEventListener('click',actions);
 $('#content').addEventListener('submit',e=>{if(e.target.id==='exchangeForm')exchangeUpload(e);});
 $('#content').addEventListener('input',e=>{
  if(!e.target.matches('[data-table-search],[data-filter-col]'))return;
- const root=e.target.closest('.data-table');if(root)applyTableFilters(root);
+ const root=e.target.closest('.data-table');if(root)applyTableFilters(root,{resetPage:true});
 });
 $('#content').addEventListener('click',e=>{
- const button=e.target.closest('[data-sort-col],[data-table-reset]');if(!button)return;
+ const button=e.target.closest('[data-sort-col],[data-table-reset],[data-table-advanced],[data-table-page]');if(!button)return;
  const root=button.closest('.data-table');if(!root)return;
- if(button.hasAttribute('data-table-reset'))resetTable(root);else sortTable(root,button);
+ if(button.hasAttribute('data-table-reset'))resetTable(root);
+ else if(button.hasAttribute('data-table-advanced')){const filters=root.querySelector('.table-filters');filters.hidden=!filters.hidden;button.setAttribute('aria-expanded',String(!filters.hidden));}
+ else if(button.hasAttribute('data-table-page')){root.dataset.page=String((Number(root.dataset.page)||1)+(button.dataset.tablePage==='next'?1:-1));applyTableFilters(root);}
+ else sortTable(root,button);
+});
+$('#content').addEventListener('change',e=>{
+ if(!e.target.matches('[data-table-size],[data-filter-col]'))return;
+ const root=e.target.closest('.data-table');if(root)applyTableFilters(root,{resetPage:true});
 });
 $('#periodMonth').value=state.month;
 $('#jsStatus').hidden=true;
